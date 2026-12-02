@@ -1,5 +1,13 @@
 # My Custom Base (MCB) by Enzo
 
+## 1.14.8
+
+- The card at the bottom of the page that says error reports are on is now Orbiters Toolkit's shared one (the same look
+  and words; the choice it saved before is kept). With each report, MCB's latest log lines before it (at most 40, Info
+  included, masked like the report) now go too, with MCB's, Unity's and the operating system's versions and the
+  versions of the Orbiters, VRChat SDK, VRCFury, shader and avatar build packages in the project. MCB takes no stack trace for its
+  Info lines: below the level sent, a line only joins that trail. Needs the Orbiters Toolkit 0.5.9.
+
 ## 1.14.4 — 2026-11-20
 
 - **Custom veins no longer offers to install Poiyomi Toon in a project that already has Poiyomi.** The card only knew

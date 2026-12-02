@@ -4,11 +4,12 @@ using UnityEditor;
 
 /// <summary>
 /// MCB's diagnostics: what MCB's own logger reports (<see cref="MCBLogger.IssueLogged"/>, whether or not it also logs to
-/// the Console), sent by Orbiters Toolkit's shared reporter, which masks and bounds it. MCB's code has no namespace of
-/// its own, so its logger feeds the reporter instead of the Console being read.
+/// the Console), sent by Orbiters Toolkit's shared reporter, which masks and bounds it; MCB's logs below the level sent
+/// only join the reporter's trail (<see cref="MCBLogger.IssueNoted"/>, without a stack trace). MCB's code has no
+/// namespace of its own, so its logger feeds the reporter instead of the Console being read.
 /// Sent until the person turns it off (Enzo, 2026-11-14: opt-in since 1.7.5 brought no report at all, and a buyer's
-/// failed install could only be found through Discord). Nothing leaves before MCB's inspector has shown its notice
-/// once on this computer (<see cref="NoticeShown"/>, DiagnosticsNotice), unless the person already chose.
+/// failed install could only be found through Discord). Nothing leaves before MCB's inspector has shown the Toolkit's
+/// notice once on this computer (OrbitersIssueReporter.NoticeShown, DiagnosticsNotice), unless the person already chose.
 /// </summary>
 [InitializeOnLoad]
 public static class EditorIssueReporter
@@ -17,17 +18,21 @@ public static class EditorIssueReporter
     {
         ToolName = "MCB",
         SettingsKey = "MCB",
-        // Connected only while sharing, from the level sent: MCBLogger takes a stack trace for every log it hands over.
+        PackageName = "orbiters.mcb",
+        // Connected only while sharing. From the level sent MCBLogger takes a stack trace for each log it hands over;
+        // below it, the log only joins the trail, without one.
         Feed = (reporter, on) =>
         {
             MCBLogger.IssueLogged -= reporter.Submit;
+            MCBLogger.IssueNoted -= reporter.Note;
             MCBLogger.IssueMinLevel = reporter.MinSeverityLevel;
-            if (on) MCBLogger.IssueLogged += reporter.Submit;
+            if (!on) return;
+            MCBLogger.IssueLogged += reporter.Submit;
+            MCBLogger.IssueNoted += reporter.Note;
         },
         Endpoint = () => MCBUtils.getApiUrl(scope: "bugs"),
-        SharedByDefault = true,
-        // Not while MCB knows the server is unreachable, and not before the person was told (what waits is sent then).
-        CanSend = () => (!MCBConnectivityMonitor.HasCompleted || MCBConnectivityMonitor.CanReachServer) && (NoticeShown || HasChoice)
+        // Not while MCB knows the server is unreachable (the reporter itself waits until the person was told).
+        CanSend = () => !MCBConnectivityMonitor.HasCompleted || MCBConnectivityMonitor.CanReachServer
     };
 
     internal static readonly OrbitersIssueReporter Reporter = OrbitersIssueReporter.Register(Options());
@@ -58,15 +63,6 @@ public static class EditorIssueReporter
 
     /// <summary>Whether the person turned sharing on or off themselves on this computer.</summary>
     public static bool HasChoice => Reporter.HasChoice;
-
-    private const string NoticeShownKey = "MCB_DiagnosticsNoticeShown";
-
-    /// <summary>Whether MCB's inspector showed the notice that says diagnostics are sent, once on this computer.</summary>
-    public static bool NoticeShown
-    {
-        get => EditorPrefs.GetBool(NoticeShownKey, false);
-        set { if (value != NoticeShown) EditorPrefs.SetBool(NoticeShownKey, value); }
-    }
 
     /// <summary>Reads the settings again (another editor may have changed them).</summary>
     public static void RefreshListener()

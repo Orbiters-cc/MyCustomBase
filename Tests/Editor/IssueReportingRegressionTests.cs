@@ -13,13 +13,14 @@ public sealed class IssueReportingRegressionTests
     {
         Assert.AreEqual("MCB", EditorIssueReporter.Reporter.ToolName);
         var options = EditorIssueReporter.Options();
-        Assert.AreEqual("MCB", options.SettingsKey, "The opt-in is kept where it always was.");
+        Assert.AreEqual("MCB", options.SettingsKey, "The choice is kept where it always was.");
+        Assert.AreEqual("orbiters.mcb", options.PackageName, "Reports say MCB's version.");
         Assert.IsNotNull(options.Feed, "MCB's logger feeds the reporter.");
         Assert.IsEmpty(options.Namespaces, "MCB's code has no namespace: the Console is not read for it.");
         Assert.False(EditorIssueReporter.Reporter.IsOwnLog("UnityEngine.Debug:LogWarning (object)\nMCBLogger:LogWarning (string)\nVersionActions:Infer ()", LogType.Warning));
     }
 
-    [Test] public void TheOptInSaysWhatIsSent()
+    [Test] public void TheSwitchSaysWhatIsSent()
     {
         StringAssert.Contains("MCB", EditorIssueReporter.ConsentText);
         StringAssert.Contains("stack traces", EditorIssueReporter.ConsentText);
@@ -27,11 +28,11 @@ public sealed class IssueReportingRegressionTests
         StringAssert.Contains("On until you turn it off", EditorIssueReporter.ConsentText);
     }
 
-    // Sent until the person turns it off, and nothing before the inspector's notice was shown or they chose.
-    [Test] public void DiagnosticsAreSentByDefaultButNotBeforeThePersonWasTold()
+    // Sent until the person turns it off; the notice (the Toolkit's, which gates sending, tested there) stays until it is
+    // answered, and its "shown" mark is kept where MCB always kept it.
+    [Test] public void DiagnosticsAreSentByDefaultAndTheNoticeStaysUntilAnswered()
     {
-        var options = EditorIssueReporter.Options();
-        Assert.True(options.SharedByDefault);
+        var reporter = EditorIssueReporter.Reporter;
         const string share = "MCB_ShareIssueLogs", shown = "MCB_DiagnosticsNoticeShown";
         bool hadShare = UnityEditor.EditorPrefs.HasKey(share), wasShare = UnityEditor.EditorPrefs.GetBool(share, false);
         bool hadShown = UnityEditor.EditorPrefs.HasKey(shown), wasShown = UnityEditor.EditorPrefs.GetBool(shown, false);
@@ -40,15 +41,15 @@ public sealed class IssueReportingRegressionTests
             UnityEditor.EditorPrefs.DeleteKey(share); UnityEditor.EditorPrefs.DeleteKey(shown);
             Assert.True(EditorIssueReporter.ShareIssueLogs, "On until turned off.");
             Assert.False(EditorIssueReporter.HasChoice);
-            Assert.False(options.CanSend(), "Nothing leaves before the notice was shown.");
-            Assert.True(DiagnosticsNotice.Needed);
-            EditorIssueReporter.NoticeShown = true;
-            if (!MCBConnectivityMonitor.HasCompleted || MCBConnectivityMonitor.CanReachServer) Assert.True(options.CanSend());
-            Assert.True(DiagnosticsNotice.Needed, "The notice stays until it is answered.");
+            Assert.True(reporter.NoticeNeeded);
+            Assert.False(reporter.NoticeShown);
+            reporter.NoticeShown = true;
+            Assert.True(UnityEditor.EditorPrefs.GetBool(shown, false));
+            Assert.True(reporter.NoticeNeeded, "The notice stays until it is answered.");
             EditorIssueReporter.ShareIssueLogs = false;
             Assert.True(EditorIssueReporter.HasChoice);
             Assert.False(EditorIssueReporter.ShareIssueLogs, "The person's choice is kept.");
-            Assert.False(DiagnosticsNotice.Needed);
+            Assert.False(reporter.NoticeNeeded);
         }
         finally
         {
@@ -58,26 +59,31 @@ public sealed class IssueReportingRegressionTests
         }
     }
 
-    // Below the level sent nothing is handed over (no stack trace is taken), and nothing while a health check runs: its
-    // failures are deliberate.
+    // Below the level sent a log only goes to the trail, without a stack trace being taken; nothing is handed over while
+    // a health check runs: its failures are deliberate.
     [Test] public void TheLoggerHandsOverOnlyTheLevelsSentAndNothingWhileQuiet()
     {
         var got = new List<string>();
+        var noted = new List<string>();
         Action<string, string, LogType> listen = (message, stack, type) => { if (message.StartsWith("[IssueTest]", StringComparison.Ordinal)) got.Add(message); };
+        Action<string, LogType> note = (message, type) => { if (message.StartsWith("[IssueTest]", StringComparison.Ordinal)) noted.Add(message); };
         int level = MCBLogger.IssueMinLevel;
         MCBLogger.IssueLogged += listen;
+        MCBLogger.IssueNoted += note;
         try
         {
             MCBLogger.IssueMinLevel = 2;
             MCBLogger.Log("[IssueTest] info");
             MCBLogger.LogWarning("[IssueTest] warning");
-            using (MCBLogger.QuietIssues()) MCBLogger.LogWarning("[IssueTest] deliberate");
+            using (MCBLogger.QuietIssues()) { MCBLogger.LogWarning("[IssueTest] deliberate"); MCBLogger.Log("[IssueTest] deliberate info"); }
             MCBLogger.LogWarning("[IssueTest] after");
             CollectionAssert.AreEqual(new[] { "[IssueTest] warning", "[IssueTest] after" }, got);
+            CollectionAssert.AreEqual(new[] { "[IssueTest] info" }, noted);
         }
         finally
         {
             MCBLogger.IssueLogged -= listen;
+            MCBLogger.IssueNoted -= note;
             MCBLogger.IssueMinLevel = level;
         }
     }

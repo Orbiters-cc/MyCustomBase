@@ -243,9 +243,12 @@ public class MCBEditor : UnityEditor.Editor
         commentsHost.AddToClassList("mcb-comments-host");
         uiToolkitRoot.Add(commentsHost);
 
-        // Says once, at the bottom of the page, that MCB's diagnostics are sent (DiagnosticsNotice); empty once answered.
+        // Says once, at the bottom of the page, that MCB's diagnostics are sent (the Toolkit's DiagnosticsNotice, which
+        // hides itself once answered); the host only follows the dependency blocker.
         diagnosticsHost = new VisualElement();
-        diagnosticsHost.AddToClassList("mcb-diagnostics-host");
+        var diagnosticsNotice = new Orbiters.Toolkit.Editor.DiagnosticsNotice(EditorIssueReporter.Reporter, "under Advanced Options");
+        diagnosticsNotice.AddToClassList("mcb-diagnostics-host");
+        diagnosticsHost.Add(diagnosticsNotice);
         uiToolkitRoot.Add(diagnosticsHost);
 
         bottomBarImGuiContainer = new IMGUIContainer(DrawToolkitBottomBarImGui);
@@ -313,7 +316,6 @@ public class MCBEditor : UnityEditor.Editor
         if (Has(McbViewParts.Banner)) Section(DrawVectorBannerUIToolkit);
         if (Has(McbViewParts.Dependencies)) Section(() => dependencyInstallerModule?.RefreshUIToolkit());
         if (Has(McbViewParts.Connectivity)) Section(RefreshConnectivityDiagnosticsUIToolkit);
-        if (Has(McbViewParts.Connectivity)) Section(() => DiagnosticsNotice.Fill(diagnosticsHost));
         if (Has(McbViewParts.Gallery)) Section(() => assetGalleryModule?.RefreshUIToolkit());
         if (Has(McbViewParts.Versions)) Section(() =>
         {
@@ -363,7 +365,7 @@ public class MCBEditor : UnityEditor.Editor
         {
             connectivityHost.style.display = blocked || connectivityHost.childCount == 0 ? DisplayStyle.None : DisplayStyle.Flex;
         }
-        if (diagnosticsHost != null && blocked) diagnosticsHost.style.display = DisplayStyle.None;
+        if (diagnosticsHost != null) diagnosticsHost.style.display = contentDisplay;
         if (galleryHost != null) galleryHost.style.display = contentDisplay;
         if (statusHost != null && blocked) statusHost.style.display = DisplayStyle.None;
         if (versionHost != null && blocked) versionHost.style.display = DisplayStyle.None;

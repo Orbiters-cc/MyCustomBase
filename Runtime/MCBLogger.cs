@@ -9,8 +9,15 @@ public static class MCBLogger
     public static event Action<string, string, LogType> IssueLogged;
 
     /// <summary>
+    /// The logs below <see cref="IssueMinLevel"/>, without a stack trace: Orbiters' issue reporter keeps them as the trail
+    /// that goes with its next report.
+    /// </summary>
+    public static event Action<string, LogType> IssueNoted;
+
+    /// <summary>
     /// The least severe log <see cref="IssueLogged"/> gets (1 Info, 2 Warning, 3 Error, 4 Exception, as Orbiters' issue
-    /// reporter counts): the stack trace, which reads debug symbols, is only taken for those.
+    /// reporter counts): the stack trace, which reads debug symbols, is only taken for those; the others go to
+    /// <see cref="IssueNoted"/>.
     /// </summary>
     public static volatile int IssueMinLevel = 1;
 
@@ -40,9 +47,13 @@ public static class MCBLogger
 
     private static void Report(string message, LogType type, string stack = null)
     {
-        var listener = IssueLogged;
-        if (listener == null || System.Threading.Volatile.Read(ref quiet) > 0 || LevelOf(type) < IssueMinLevel) return;
-        listener(message, stack ?? new System.Diagnostics.StackTrace(2, true).ToString(), type);
+        if (System.Threading.Volatile.Read(ref quiet) > 0) return;
+        if (LevelOf(type) < IssueMinLevel)
+        {
+            IssueNoted?.Invoke(message, type);
+            return;
+        }
+        IssueLogged?.Invoke(message, stack ?? new System.Diagnostics.StackTrace(2, true).ToString(), type);
     }
 #endif
     private const string EditorPrefKey = "MCB_LogInConsole";
