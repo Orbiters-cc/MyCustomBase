@@ -90,6 +90,8 @@ public class AnimationPositionOffsetService
         }
 
         var offsetLookup = BuildOffsetLookup(offsets);
+        // The offsets are lengths on the version's skeleton: an armature in other units (a centimetre rig) takes them in its own.
+        NativeMeshPayloadService.OffsetsInAvatarUnits(avatarRoot.transform, offsetLookup);
         if (offsetLookup.Count == 0)
         {
             return Fail("No moved bones with usable animation paths were found.");

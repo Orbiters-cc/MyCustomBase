@@ -64,6 +64,60 @@ public class FbxHierarchyRestoreTests
         Assert.That(target.sharedMesh, Is.SameAs(oldMesh));
     }
 
+    // The tester's case, live on a centimetre Jax: the person put the armature under an object of their own (root/Model at
+    // 2/Armature at 50, the same 100 as the model's). Restoring the model's rest gives the armature the model's place
+    // relative to the root, not its local values: it stays at 50 (the model's 100 written over it made the avatar twice
+    // as large). Holders that stretch unevenly leave the values as they are.
+    [Test]
+    public void AnArmatureUnderAnObjectOfThePersonsKeepsTheModelsPlaceRelativeToTheRoot()
+    {
+        var avatar = Own(new GameObject("Avatar")).transform;
+        var holder = Child(Child(avatar, "Model"), "Inner"); holder.parent.localScale = Vector3.one * 2; holder.parent.localRotation = Quaternion.Euler(0, 30, 0);
+        holder.localPosition = new Vector3(0, .5f, 0);
+        var armature = Child(holder, "Armature");
+        Vector3 position = new Vector3(0, .1f, 0), scale = Vector3.one * 100; var rotation = Quaternion.Euler(-90, 0, 0);
+        Assert.That(RootPlacement.Place(avatar, armature, position, rotation, scale, "test"), Is.True);
+        Assert.That(armature.localScale.x, Is.EqualTo(50f).Within(1e-3f), "the person's 50");
+        var have = avatar.worldToLocalMatrix * armature.localToWorldMatrix;
+        var want = Matrix4x4.TRS(position, rotation, scale);
+        for (int i = 0; i < 16; i++) Assert.That(have[i], Is.EqualTo(want[i]).Within(1e-3f), "matrix " + i);
+        // Already there, for a conversion made from it: nothing is written, its values stay bit for bit.
+        var local = (armature.localPosition, armature.localRotation, armature.localScale);
+        Assert.That(RootPlacement.Place(avatar, armature, position, rotation, scale, "test", keepWhenThere: true), Is.False);
+        Assert.That((armature.localPosition, armature.localRotation, armature.localScale), Is.EqualTo(local));
+        // The person's own scale kept (an armature rescaled with its bones): only the place and turn follow.
+        armature.localScale = Vector3.one;
+        Assert.That(RootPlacement.TryLocal(avatar, armature, Vector3.zero, Quaternion.identity, Vector3.one * 100, true, out _, out _, out var kept), Is.True);
+        Assert.That(kept.x, Is.EqualTo(1f).Within(1e-5f));
+        // Right under the root: the values themselves.
+        var top = Child(avatar, "Top");
+        Assert.That(RootPlacement.TryLocal(avatar, top, position, rotation, scale, false, out var p1, out var r1, out var s1), Is.True);
+        Assert.That(p1.Equals(position) && r1.Equals(rotation) && s1.Equals(scale), Is.True);
+        // Stretched unevenly and turned: no local values give the model's place. Nothing is written and the message
+        // names the object to fix.
+        holder.parent.localScale = new Vector3(2, 1, 1);
+        local = (armature.localPosition, armature.localRotation, armature.localScale);
+        var error = Assert.Throws<System.InvalidOperationException>(() => RootPlacement.Place(avatar, armature, position, rotation, scale, "test"));
+        StringAssert.Contains("'Model'", error.Message);
+        StringAssert.Contains("scale 2, 1, 1", error.Message);
+        Assert.That((armature.localPosition, armature.localRotation, armature.localScale), Is.EqualTo(local));
+    }
+
+    // An uneven holder evened out by the armature under it (Model at 2, 1, 1 holding Armature at 0.5, 1, 1, nothing turned):
+    // the armature's place is even and it is placed; turned under it, the message names the holder, never "1, 1, 1".
+    [Test]
+    public void AnUnevenHolderTheArmatureEvensOutIsNamedWhenItCannotBePlaced()
+    {
+        var avatar = Own(new GameObject("Avatar")).transform;
+        var holder = Child(avatar, "Model"); holder.localScale = new Vector3(2, 1, 1);
+        var armature = Child(holder, "Armature"); armature.localScale = new Vector3(0.5f, 1, 1);
+        Assert.That(RootPlacement.Place(avatar, armature, Vector3.zero, Quaternion.identity, Vector3.one, "test"), Is.False, "already there");
+        Assert.That(RootPlacement.Place(avatar, armature, new Vector3(0, 1, 0), Quaternion.identity, Vector3.one, "test"), Is.True);
+        Assert.That(armature.localPosition, Is.EqualTo(new Vector3(0, 1, 0)));
+        var error = Assert.Throws<System.InvalidOperationException>(() => RootPlacement.Place(avatar, armature, Vector3.zero, Quaternion.Euler(0, 30, 0), Vector3.one, "test"));
+        StringAssert.Contains("The object 'Model' above your avatar's armature is stretched unevenly (scale 2, 1, 1)", error.Message);
+    }
+
     [TearDown] public void Clean() { foreach (var item in owned) if (item != null) Object.DestroyImmediate(item); owned.Clear(); }
 
     // An Ultirex-applied Rexouium: the shoulder moved under ChestUp (its original parent was not recorded) and the

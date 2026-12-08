@@ -61,18 +61,19 @@ public static partial class NativeMeshPayloadService
         return null;
     }
 
-    private static void ApplyPayloadToAvatar(Transform avatarRoot, NativeMeshPayloadAsset payload)
+    internal static void ApplyPayloadToAvatar(Transform avatarRoot, NativeMeshPayloadAsset payload)
     {
         if (avatarRoot == null || payload == null)
         {
             return;
         }
         using var skeletonScope = OwnSkeleton.Scope();
+        // An armature at another scale (a centimetre rig) gets the version in its units, before any bone is written.
+        payload = InAvatarUnits(avatarRoot, payload);
 
         // Reject incomplete associations before assigning any mesh. Positional bone
         // fallback can silently bind a skin weight to the wrong joint after rig edits.
         var records = payload.renderers ?? new List<NativeMeshPayloadRenderer>();
-        RefuseOtherArmatureScale(avatarRoot, payload);
         EnsurePayloadBones(avatarRoot, payload);
         var targets = new SkinnedMeshRenderer[records.Count];
         for (int i = 0; i < records.Count; i++)
@@ -143,6 +144,8 @@ public static partial class NativeMeshPayloadService
             step.Restart();
         }
         LogApplyProfile("Finished renderer mesh assignment", step, total, $"renderers={rendererTotal}");
+        // The units this version went on in: what the upload build and going back read, whatever renderers show later.
+        RecordUnits(avatarRoot, payload, targets);
     }
 
     /// <param name="basePoseFbxPath">The original base model the avatar is on. A plain payload's skeleton is the version
@@ -161,6 +164,8 @@ public static partial class NativeMeshPayloadService
             throw new InvalidDataException("Native mesh payload is missing required authoring pose data.");
         }
         using var skeletonScope = OwnSkeleton.Scope();
+        payload = InAvatarUnits(avatarRoot, payload);
+        var units = payload.units != null && payload.units.Converts ? payload.units : null;
 
         var payloadBonesByPath = (payload.bones ?? new List<NativeMeshPayloadBone>())
             .Where(bone => bone != null && !string.IsNullOrWhiteSpace(bone.path))
@@ -197,14 +202,19 @@ public static partial class NativeMeshPayloadService
                 continue;
             }
 
-            var source = sourceRoot != null ? FindTransformByRelativePath(sourceRoot, poseBone.path) : null;
+            // A payload in the avatar's units holds where its armature is relative to the root (the conversion's): the
+            // source model's armature is in the version's units.
+            var source = sourceRoot != null && !(units != null && units.Converts && units.Depth(poseBone.path) == 0)
+                ? FindTransformByRelativePath(sourceRoot, poseBone.path) : null;
             Vector3 targetPosition;
             Quaternion targetRotation;
             Vector3 targetScale;
+            int depth = units != null ? units.Depth(poseBone.path) : -1;
             if (source != null)
             {
-                targetPosition = source.localPosition + poseBone.localPositionOffset;
-                targetRotation = source.localRotation * poseBone.localRotationDelta;
+                // The source model is in the version's units; the pose's offsets are in the avatar's already.
+                targetPosition = (units != null ? units.Position(depth, source.localPosition) : source.localPosition) + poseBone.localPositionOffset;
+                targetRotation = (units != null ? units.Rotation(depth, source.localRotation) : source.localRotation) * poseBone.localRotationDelta;
                 targetScale = Vector3.Scale(source.localScale, poseBone.localScaleMultiplier);
             }
             else if (payloadBonesByPath.TryGetValue(poseBone.path, out var payloadBone))
@@ -220,11 +230,7 @@ public static partial class NativeMeshPayloadService
                 continue;
             }
 
-            Undo.RecordObject(target, "Apply Native Mesh Authoring Pose");
-            target.localPosition = targetPosition;
-            target.localRotation = targetRotation;
-            target.localScale = targetScale;
-            EditorUtility.SetDirty(target);
+            if (!SetBone(avatarRoot, target, poseBone.path, targetPosition, targetRotation, targetScale, "Apply Native Mesh Authoring Pose", units != null)) continue;
             applied++;
         }
 
@@ -252,14 +258,17 @@ public static partial class NativeMeshPayloadService
             var sourceRoot = ResolveSourcePoseRoot(payload.sourceFbxPath);
             if (sourceRoot == null) continue;
             var bones = new List<(Transform target, Transform source, NativeMeshPayloadAuthoringPoseBone pose)>();
+            var units = payload.units != null && payload.units.Converts ? payload.units : null;
             foreach (var poseBone in payload.authoringPoseBones)
             {
                 if (poseBone == null || string.IsNullOrWhiteSpace(poseBone.path)) continue;
+                // A payload in the avatar's units never posed the avatar's armature.
+                if (units != null && units.Depth(poseBone.path) == 0) continue;
                 var target = ResolveAvatarTransform(avatarRoot, poseBone.path);
                 var source = FindTransformByRelativePath(sourceRoot, poseBone.path);
                 if (target != null && source != null) bones.Add((target, source, poseBone));
             }
-            foreach (var pair in AuthoringPoseUndone(bones))
+            foreach (var pair in AuthoringPoseUndone(bones, units))
                 if (!result.ContainsKey(pair.Key)) result[pair.Key] = pair.Value;
         }
         return result;
@@ -270,21 +279,27 @@ public static partial class NativeMeshPayloadService
     /// the bones it moves are at their source rest instead (MCB 1.14.6 going back from an install over such a version left
     /// its meshes on the original pose). Taking a pose off bones that never had it cancels the next version's pose.
     /// </summary>
+    /// <param name="units">The payload's conversion to the avatar's units (its sources are in the version's), or null.</param>
     internal static Dictionary<Transform, (Vector3 position, Quaternion rotation, Vector3 scale)> AuthoringPoseUndone(
-        IEnumerable<(Transform target, Transform source, NativeMeshPayloadAuthoringPoseBone pose)> bones)
+        IEnumerable<(Transform target, Transform source, NativeMeshPayloadAuthoringPoseBone pose)> bones, NativeMeshPayloadUnits units = null)
     {
         var result = new Dictionary<Transform, (Vector3 position, Quaternion rotation, Vector3 scale)>();
         int atWritten = 0, atRest = 0;
+        // A tenth of a millimetre in the avatar's units.
+        float near = 1e-4f * (units != null ? units.factor : 1f);
         bool Near(Transform t, Vector3 position, Quaternion rotation) =>
-            Vector3.Distance(t.localPosition, position) < 1e-4f && Quaternion.Angle(t.localRotation, rotation) < 0.05f;
+            Vector3.Distance(t.localPosition, position) < near && Quaternion.Angle(t.localRotation, rotation) < 0.05f;
         foreach (var (target, source, pose) in bones)
         {
             if (result.ContainsKey(target)) continue;
-            result[target] = AuthoringPoseUndone(source.localPosition, source.localRotation, source.localScale, pose,
+            int depth = units != null ? units.Depth(pose.path) : -1;
+            var sourcePosition = units != null ? units.Position(depth, source.localPosition) : source.localPosition;
+            var sourceRotation = units != null ? units.Rotation(depth, source.localRotation) : source.localRotation;
+            result[target] = AuthoringPoseUndone(sourcePosition, sourceRotation, source.localScale, pose,
                 target.localPosition, target.localRotation, target.localScale);
-            if (pose.localPositionOffset.magnitude < 1e-4f && Quaternion.Angle(pose.localRotationDelta, Quaternion.identity) < 0.05f) continue;
-            if (Near(target, source.localPosition + pose.localPositionOffset, source.localRotation * pose.localRotationDelta)) atWritten++;
-            else if (Near(target, source.localPosition, source.localRotation)) atRest++;
+            if (pose.localPositionOffset.magnitude < near && Quaternion.Angle(pose.localRotationDelta, Quaternion.identity) < 0.05f) continue;
+            if (Near(target, sourcePosition + pose.localPositionOffset, sourceRotation * pose.localRotationDelta)) atWritten++;
+            else if (Near(target, sourcePosition, sourceRotation)) atRest++;
         }
         if (atRest > atWritten)
         {
@@ -424,12 +439,25 @@ public static partial class NativeMeshPayloadService
                 continue;
             }
 
-            Undo.RecordObject(target, "Apply Native Mesh Structural Bone Pose");
-            target.localPosition = payloadBone.localPosition;
-            target.localRotation = payloadBone.localRotation;
-            target.localScale = payloadBone.localScale;
-            EditorUtility.SetDirty(target);
+            SetBone(avatarRoot, target, payloadBone.path, payloadBone.localPosition, payloadBone.localRotation, payloadBone.localScale, "Apply Native Mesh Structural Bone Pose", payload.units != null && payload.units.Converts);
         }
+    }
+
+    /// <summary>
+    /// Writes a payload bone's values. A top-level bone's (the armature's) are relative to the avatar's root and placed
+    /// through <see cref="RootPlacement"/>, whatever objects of the person's hold it; any other bone's are its local values.
+    /// False when nothing was written. A payload in the avatar's units (<paramref name="converted"/>) took its armature's
+    /// place from the avatar's armature: that one is not written again.
+    /// </summary>
+    private static bool SetBone(Transform avatarRoot, Transform target, string path, Vector3 position, Quaternion rotation, Vector3 scale, string undo, bool converted)
+    {
+        if (path.IndexOf('/') < 0) return RootPlacement.Place(avatarRoot, target, position, rotation, scale, undo, converted);
+        Undo.RecordObject(target, undo);
+        target.localPosition = position;
+        target.localRotation = rotation;
+        target.localScale = scale;
+        EditorUtility.SetDirty(target);
+        return true;
     }
 
     private static void RefreshSkinnedRenderer(SkinnedMeshRenderer renderer, Mesh mesh)
@@ -514,11 +542,7 @@ public static partial class NativeMeshPayloadService
                 continue;
             }
 
-            Undo.RecordObject(target, "Apply Native Mesh Bone Pose");
-            target.localPosition = payloadBone.localPosition;
-            target.localRotation = payloadBone.localRotation;
-            target.localScale = payloadBone.localScale;
-            EditorUtility.SetDirty(target);
+            SetBone(avatarRoot, target, path, payloadBone.localPosition, payloadBone.localRotation, payloadBone.localScale, "Apply Native Mesh Bone Pose", payload.units != null && payload.units.Converts);
         }
     }
 

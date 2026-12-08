@@ -905,6 +905,7 @@ public static partial class NativeMeshPayloadService
         }
 
         int restoredTotal = 0;
+        var watch = System.Diagnostics.Stopwatch.StartNew();
         foreach (string rawPath in sourceFbxPaths ?? Enumerable.Empty<string>())
         {
             if (string.IsNullOrWhiteSpace(rawPath))
@@ -914,11 +915,13 @@ public static partial class NativeMeshPayloadService
 
             restoredTotal += SmrPathService.RestoreTargetTransformHierarchyFromFbx(avatarRoot, MCBUtils.ToUnityPath(rawPath));
         }
+        double restoring = watch.Elapsed.TotalMilliseconds;
 
         if (restoredTotal > 0)
         {
             RefreshAvatarSkinnedRenderers(avatarRoot);
         }
+        MCBLogger.Log($"[NativeMeshPayload] Base model pose: {restoredTotal} transforms in {restoring:F0} ms, renderers refreshed in {watch.Elapsed.TotalMilliseconds - restoring:F0} ms.");
         return restoredTotal;
     }
 

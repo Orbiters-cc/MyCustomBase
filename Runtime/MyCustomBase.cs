@@ -6,6 +6,34 @@ using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Scripting.APIUpdating;
 
+// The conversion an installed version's meshes and skeleton were put in the avatar's armature units with (a
+// centimetre rig), recorded when it was installed: builds, modes and going back read it here. factor 0: the version is
+// in the avatar's own units.
+[Serializable]
+public sealed class AppliedUnits
+{
+    public string armaturePath;
+    public float factor;
+    public Vector3 position;
+    public Quaternion rotation = Quaternion.identity;
+    public string sourceHash;
+    public string key;
+    // The avatar's armature the conversion was made for.
+    public Transform armature;
+    // The avatar's renderers the install put the version's meshes on: what they show tells whether this record is the
+    // install of this avatar (values pasted from another avatar bring that avatar's units along).
+    public List<InstalledRenderer> renderers = new List<InstalledRenderer>();
+}
+
+// A renderer an install put a version's mesh on: where it was (its path from the avatar's root) and the mesh it got.
+[Serializable]
+public sealed class InstalledRenderer
+{
+    public SkinnedMeshRenderer renderer;
+    public string path;
+    public Mesh mesh;
+}
+
 // Represents a blendshape with a default value in creator mode.
 [Serializable]
 public class CreatorCorrectiveBlendshapeEntry
@@ -177,6 +205,8 @@ public class MyCustomBase : MonoBehaviour
     [HideInInspector] public LegacyOriginal legacyOriginal = new LegacyOriginal();
     // The person's own pose, hierarchy and renderer state from before the installed version (restored on going back).
     [HideInInspector] public PoseLedger poseLedger = new PoseLedger();
+    // The armature units the installed version was put in (see AppliedUnits).
+    [HideInInspector] public AppliedUnits appliedUnits = new AppliedUnits();
     // The model (or prefab) this avatar's skeleton comes from, as found by its first install: its rest is the reference
     // the person's posing is measured against (also once the avatar's prefab is unpacked).
     [HideInInspector] public GameObject poseReference;

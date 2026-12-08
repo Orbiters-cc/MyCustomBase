@@ -62,6 +62,24 @@ public class OwnSkeletonTests
         Assert.That(renderer.transform.parent, Is.SameAs(avatar.transform), "used where it is");
     }
 
+    // The tester's case: an outfit with its own armature holds two "Body" objects, one a skinned renderer with no bones.
+    // Asked for the outfit's "Body", the renderer found there is no body of the avatar's.
+    [Test] public void ABonelessRendererInAnOutfitIsNeverTheAvatarsOwn()
+    {
+        var (_, avatar, _) = Dressed();
+        var coat = Child(avatar.transform, "Coat");
+        Child(Child(coat, "Armature"), "Hips");
+        Child(coat, "Body");
+        var clothing = Child(coat, "Body").gameObject.AddComponent<SkinnedMeshRenderer>();
+        var skeleton = OwnSkeleton.ForAvatar(avatar.transform);
+        Assert.That(skeleton.IsOwnRenderer(clothing), Is.False);
+        Assert.That(skeleton.ResolveRenderer("Coat/Body", out string failure), Is.Not.SameAs(clothing));
+        Assert.That(failure, Is.Null);
+        // The avatar's own boneless renderer is still found where it is.
+        var plain = Child(avatar.transform, "Plain").gameObject.AddComponent<SkinnedMeshRenderer>();
+        Assert.That(skeleton.ResolveRenderer("Plain", out failure), Is.SameAs(plain));
+    }
+
     [Test] public void RenamedArmatureIsStillTheOwnOne()
     {
         var (model, avatar, outfit) = Dressed();

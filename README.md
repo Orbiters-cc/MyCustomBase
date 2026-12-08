@@ -1,5 +1,25 @@
 # My Custom Base (MCB) by Enzo
 
+## 1.14.9 — 2026-12-08
+
+- **A version installs on an avatar whose armature is in other units** (Rexouium 1.7's alternate Digi prefab has its
+  armature at scale 100). MCB used to refuse it. The version's meshes, bones, modes and animation offsets are now
+  converted to the avatar's units, once, in a copy kept beside the downloaded version; the avatar looks and measures
+  the same as on a model in metres. At upload, the version's animations are converted on the build copy only: no file
+  of the project changes. An armature stretched unevenly or mirrored is still refused, with a message naming the object.
+- **A version's mesh that has the name of a folder object of the avatar installs beside it** (the tail of Rexouium 1.7,
+  whose 'TailMesh' object holds two tails): the base's meshes in that folder are switched off, and come back on going back.
+- **Going back gives the avatar exactly as it was, with constraints.** Unity and VRChat evaluate the avatar's
+  constraints themselves before MCB records the pose and before clothing is fitted, so clothing no longer shifts on an
+  avatar with an aim or parent constraint, and a constraint added, removed or changed while a version is installed is
+  honoured. Nothing outside the avatar is moved.
+- **Undo then Redo of an install gives the whole installed version back**, and Undo the whole base.
+- **An armature placed under an object of yours** (a stand, a scaled holder) keeps its place when a version installs.
+- **Values of My Custom Base pasted from another avatar** are taken over by the avatar's own objects when it is a copy
+  of it; from a different avatar, MCB stops and says to undo the paste, instead of acting on the other avatar.
+- Going back from a version is faster on large avatars (about 10 seconds instead of 45 on Rexouium 1.7).
+- Needs the Orbiters Toolkit 0.5.13.
+
 ## 1.14.8
 
 - The card at the bottom of the page that says error reports are on is now Orbiters Toolkit's shared one (the same look

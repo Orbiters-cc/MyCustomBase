@@ -62,6 +62,7 @@ public static class ModeService
         }
         // Resolve everything first; a missing reference must not partially switch the avatar.
         ValidateTargets(AvatarPaths.Root(owner), config);
+        OwnReferences.Adopt(owner);
         Undo.RecordObject(owner, "Change MCB mode");
         Remember(owner, config, on);
         Apply(owner);
@@ -150,6 +151,10 @@ public static class ModeService
         ValidateTargets(root, config);
         var plan = BuildPlan(config, EnabledIds(owner));
         Undo.RecordObject(owner, "Apply MCB modes");
+        // What the modes move or switch: going back compares the person's edits against it.
+        var touched = plan.Objects.Keys.Concat(plan.Properties.Keys.Select(b => b.path)).Distinct(StringComparer.Ordinal)
+            .Select(path => AvatarPaths.Find(root, path)).Where(t => t != null).Distinct().ToList();
+        VersionPoseLedgerService.VersionWrites(owner, root, touched, false);
         foreach (var shape in plan.Shapes)
         {
             var smr = AvatarPaths.Renderer(root, shape.Key.mesh);
@@ -172,6 +177,7 @@ public static class ModeService
             EditorUtility.SetDirty(target);
         }
         var values = new Dictionary<EditorCurveBinding, float>();
+        var fromVersion = new HashSet<EditorCurveBinding>();
         foreach (var property in plan.Properties)
         {
             var binding = property.Key;
@@ -183,8 +189,19 @@ public static class ModeService
                 owner.modeOriginalProperties.Add(original);
             }
             values[binding] = property.Value ?? original.value;
+            if (property.Value.HasValue) fromVersion.Add(binding);
         }
+        // Components a conversion adds (under a turned armature) are kept like the others, to give them back.
+        InAvatarUnits(root, values, fromVersion, binding =>
+        {
+            var known = owner.modeOriginalProperties.FirstOrDefault(p => Matches(p, binding));
+            if (known != null) return known.value;
+            if (!AnimationUtility.GetFloatValue(root.gameObject, binding, out float current)) return null;
+            owner.modeOriginalProperties.Add(new ModeOriginalProperty { path = binding.path, type = binding.type.AssemblyQualifiedName, property = binding.propertyName, value = current });
+            return current;
+        });
         Write(root, values, "Apply MCB modes");
+        VersionPoseLedgerService.VersionWrites(owner, root, touched, true);
         EditorUtility.SetDirty(owner);
     }
 
@@ -200,11 +217,14 @@ public static class ModeService
 
     public static void Restore(MyCustomBase owner)
     {
+        // Values pasted from another avatar: what the modes switched there is switched back on this avatar's own objects.
+        OwnReferences.Adopt(owner);
         Undo.RecordObject(owner, "Restore MCB modes");
         foreach (var original in owner.modeOriginalObjects)
             if (original.target != null) { Undo.RecordObject(original.target, "Restore MCB modes"); original.target.SetActive(original.active); }
         foreach (var original in owner.modeOriginalShapes)
-            if (original.target?.sharedMesh != null)
+            // A renderer the person deleted is a destroyed object, not null: ?. would read it.
+            if (original.target != null && original.target.sharedMesh != null)
             {
                 int index = original.target.sharedMesh.GetBlendShapeIndex(original.name);
                 if (index >= 0) { Undo.RecordObject(original.target, "Restore MCB modes"); original.target.SetBlendShapeWeight(index, original.value); }
@@ -223,6 +243,7 @@ public static class ModeService
 
     public static void Install(MyCustomBase owner, CustomBaseVersion version)
     {
+        Undo.RecordObject(owner, "Apply MCB modes");
         owner.appliedCustomization = VersionCustomization.Read(version?.extraCustomization);
         owner.appliedCustomization.Validate();
         var config = owner.appliedCustomization.modes;
@@ -234,6 +255,57 @@ public static class ModeService
             Apply(owner);
         }
         EditorUtility.SetDirty(owner);
+    }
+
+    /// <summary>
+    /// A mode's animations move bones on the version's skeleton (they are the version's by definition: its own mode
+    /// configuration names them): on an avatar whose armature is in other units (a centimetre rig) the bone positions they
+    /// set, and the turns of the bones right under a turned armature, are converted like the version's skeleton was
+    /// (<see cref="VersionUnitsBuild"/> says why only those). The avatar's own values (what a mode leaves alone) are in its
+    /// units already. Under a turned armature one axis of the avatar takes several of the version's, so every axis of such
+    /// a bone is written (the components the mode leaves alone at <paramref name="original"/>, the avatar's value from
+    /// before the modes); the bindings added to <paramref name="values"/> for them must be restored like the others.
+    /// </summary>
+    internal static void InAvatarUnits(Transform root, Dictionary<EditorCurveBinding, float> values, ICollection<EditorCurveBinding> fromVersion,
+        Func<EditorCurveBinding, float?> original = null)
+    {
+        var (units, armature) = NativeMeshPayloadService.UnitsOf(root);
+        if (units == null) return;
+        string[] position = { "m_LocalPosition.x", "m_LocalPosition.y", "m_LocalPosition.z" };
+        string[] rotation = { "m_LocalRotation.x", "m_LocalRotation.y", "m_LocalRotation.z", "m_LocalRotation.w" };
+        foreach (var group in fromVersion.Where(b => b.type == typeof(Transform)).GroupBy(b => b.path).ToList())
+        {
+            var bone = AvatarPaths.Find(root, group.Key);
+            int depth = NativeMeshPayloadUnits.Depth(armature, bone);
+            if (depth <= 0) continue;
+            bool turns = depth == 1 && VersionUnitsBuild.Turns(units);
+            float Before(string property, float now)
+            {
+                var binding = EditorCurveBinding.FloatCurve(group.Key, typeof(Transform), property);
+                return (original != null ? original(binding) : null) ?? now;
+            }
+            var moved = group.Where(b => Array.IndexOf(position, b.propertyName) >= 0).ToList();
+            if (moved.Count > 0)
+            {
+                var p = bone.localPosition;
+                var local = units.VersionPosition(depth, new Vector3(Before(position[0], p.x), Before(position[1], p.y), Before(position[2], p.z)));
+                foreach (var b in moved) local[Array.IndexOf(position, b.propertyName)] = values[b];
+                local = units.Position(depth, local);
+                foreach (var b in turns ? position.Select(name => EditorCurveBinding.FloatCurve(group.Key, typeof(Transform), name)) : moved)
+                    values[b] = local[Array.IndexOf(position, b.propertyName)];
+            }
+            var turned = group.Where(b => Array.IndexOf(rotation, b.propertyName) >= 0).ToList();
+            if (turns && turned.Count > 0)
+            {
+                var r = bone.localRotation;
+                var q = Quaternion.Inverse(units.rotation) * new Quaternion(Before(rotation[0], r.x), Before(rotation[1], r.y), Before(rotation[2], r.z), Before(rotation[3], r.w));
+                var parts = new[] { q.x, q.y, q.z, q.w };
+                foreach (var b in turned) parts[Array.IndexOf(rotation, b.propertyName)] = values[b];
+                q = units.Rotation(depth, new Quaternion(parts[0], parts[1], parts[2], parts[3]));
+                parts = new[] { q.x, q.y, q.z, q.w };
+                for (int i = 0; i < 4; i++) values[EditorCurveBinding.FloatCurve(group.Key, typeof(Transform), rotation[i])] = parts[i];
+            }
+        }
     }
 
     private static bool Matches(ModeOriginalProperty original, EditorCurveBinding binding) =>

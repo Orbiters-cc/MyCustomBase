@@ -15,19 +15,18 @@ internal sealed class AvatarTransaction
 {
     public int Group { get; private set; }
     private Transform root;
+    private string name;
     private VersionPoseLedgerService.Snapshot start;
     private HashSet<string> filesBefore;
     private bool ended;
 
     public static AvatarTransaction Begin(Transform root, string name)
     {
-        var transaction = new AvatarTransaction { root = root };
+        var transaction = new AvatarTransaction { root = root, name = name };
         Undo.IncrementCurrentGroup();
         transaction.Group = Undo.GetCurrentGroup();
         Undo.SetCurrentGroupName(name);
-        if (root != null)
-            Undo.RegisterCompleteObjectUndo(root.GetComponentsInChildren<Transform>(true).SelectMany(t => new UnityEngine.Object[] { t, t.gameObject })
-                .Concat(root.GetComponentsInChildren<Component>(true).Where(c => c != null && !(c is Transform))).ToArray(), name);
+        if (root != null) Undo.RegisterCompleteObjectUndo(Everything(root), name);
         transaction.start = VersionPoseLedgerService.CaptureState(root);
         transaction.filesBefore = Files();
         return transaction;
@@ -63,10 +62,19 @@ internal sealed class AvatarTransaction
         }
     }
 
+    // Every object, renderer and transform of the avatar.
+    private static UnityEngine.Object[] Everything(Transform root) =>
+        root.GetComponentsInChildren<Transform>(true).SelectMany(t => new UnityEngine.Object[] { t, t.gameObject })
+            .Concat(root.GetComponentsInChildren<Component>(true).Where(c => c != null && !(c is Transform))).ToArray();
+
     public void End()
     {
         if (ended) return;
         ended = true;
+        // Redo replays what the step recorded, and parts of a switch are written without a record of their own (bounds
+        // worked out again, the lists of what it created, the installed version): the complete state the step left the
+        // avatar in, recorded last, makes Redo end exactly there, as Undo ends exactly where the step began.
+        if (root != null) Undo.RegisterCompleteObjectUndo(Everything(root), name);
         Undo.CollapseUndoOperations(Group);
         Undo.IncrementCurrentGroup();
     }

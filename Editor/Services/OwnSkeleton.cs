@@ -278,13 +278,17 @@ public sealed class OwnSkeleton
     {
         failure = null;
         if (Root == null || string.IsNullOrEmpty(path)) return null;
-        var at = FindByPath(Root, path);
+        var at = FindByPath(Root, path) ?? Namesake(Root, path);
         var renderer = at != null ? at.GetComponent<SkinnedMeshRenderer>() : null;
-        if (renderer != null && (Armature == null || IsOwnRenderer(renderer) || renderer.bones.All(b => b == null))) return renderer;
+        // A renderer with no bones is the avatar's only outside an outfit's branch, as for the candidates below.
+        if (renderer != null && (Armature == null || IsOwnRenderer(renderer) || renderer.bones.All(b => b == null) && !InsideOutfitBranch(renderer.transform)))
+            return renderer;
         string name = BaseName(path.Substring(path.LastIndexOf('/') + 1));
+        // The name first: whether a renderer is the avatar's own reads each of its bones (an avatar whose renderers are not
+        // where its model has them, like Rexouium 1.7's Jax prefab, asked it of every renderer for every renderer: 9 s).
         var candidates = Root.GetComponentsInChildren<SkinnedMeshRenderer>(true)
-            .Where(r => r != renderer && (IsOwnRenderer(r) || r.bones.All(b => b == null) && !InsideOutfitBranch(r.transform))
-                        && (BaseName(r.name) == name || r.sharedMesh != null && BaseName(r.sharedMesh.name) == name)).ToList();
+            .Where(r => r != renderer && (BaseName(r.name) == name || r.sharedMesh != null && BaseName(r.sharedMesh.name) == name)
+                        && (IsOwnRenderer(r) || r.bones.All(b => b == null) && !InsideOutfitBranch(r.transform))).ToList();
         if (candidates.Count == 1) return candidates[0];
         if (candidates.Count > 1)
         {
@@ -433,6 +437,22 @@ public sealed class OwnSkeleton
     }
 
     /// <summary>A path where every segment names exactly one child (a duplicated name never resolves to the first).</summary>
+    /// <summary>
+    /// The one mesh of several objects at that path (a version's "TailMesh" put beside the avatar's "TailMesh" folder): the
+    /// objects above it are unique, and of the objects with its name only it holds a skinned mesh. Null otherwise.
+    /// </summary>
+    public static Transform Namesake(Transform root, string path)
+    {
+        if (root == null || string.IsNullOrEmpty(path)) return null;
+        int slash = path.LastIndexOf('/');
+        var parent = slash < 0 ? root : FindByPath(root, path.Substring(0, slash));
+        if (parent == null) return null;
+        string name = path.Substring(slash + 1).Trim();
+        var meshes = Enumerable.Range(0, parent.childCount).Select(parent.GetChild)
+            .Where(t => t.name == name && t.GetComponent<SkinnedMeshRenderer>() != null).Take(2).ToList();
+        return meshes.Count == 1 ? meshes[0] : null;
+    }
+
     public static Transform FindByPath(Transform root, string path)
     {
         if (root == null || path == null) return null;

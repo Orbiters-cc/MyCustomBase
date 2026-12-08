@@ -393,10 +393,40 @@ public static class SmrPathService
             failure = $"None of the base model's bones ('{skipped[0]}' and the rest of '{modelPath ?? fbxRoot.name}') could be found on your avatar. "
                 + "Nothing was changed. Check that this avatar really uses that base (its armature and body are where the base has them).";
 
+        // An armature the person rescaled with its bones (100 to 1, the bones' positions 100 times larger: the same body in
+        // other units) keeps its scale: the model's rest is written in the person's units, so nothing hanging on a bone (a
+        // collider, a contact, a PhysBone) changes size.
+        var armaturePlan = skeleton.Armature != null ? plans.FirstOrDefault(p => p.target == skeleton.Armature) : null;
+        float units = armaturePlan == null ? 1f : PersonUnits(skeleton.Armature, armaturePlan.source.localScale,
+            plans.Where(p => p != armaturePlan && p.source.IsChildOf(armaturePlan.source)).Select(p => (p.target, p.source.localPosition)));
+        if (units != 1f)
+            MCBLogger.Log($"[SmrPathService] Your armature is at scale {skeleton.Armature.localScale.x} with its bones in the same units: the base's rest is put back in them (x{units}).");
+
+        // The model's top-level objects (its armature) are placed relative to the avatar's root, whatever objects of the
+        // person's hold them (root/Model at 2/Armature at 50 stays at 50, the same 100 as the model's). Worked out before
+        // anything is written: objects above the armature that would skew it refuse the whole restoration.
+        var placed = new Dictionary<TransformRestorePlan, (Vector3 position, Quaternion rotation, Vector3 scale)>();
+        foreach (var plan in plans)
+        {
+            if (plan.source.parent != fbxRoot || plan.target.parent == plan.parent && plan.parent == avatarRoot) continue;
+            if (plan.source.GetComponent<Renderer>() != null && plan.target.GetComponent<Renderer>() != null) continue;
+            bool keepScale = units != 1f && plan == armaturePlan;
+            if (!RootPlacement.TryLocal(avatarRoot, plan.target, plan.source.localPosition, plan.source.localRotation, plan.source.localScale, keepScale,
+                    out var p, out var r, out var sc))
+            {
+                failure = RootPlacement.UnevenMessage(avatarRoot, plan.target) + " Nothing was changed. Give it the same scale on all three axes (Inspector, Transform), then try again.";
+                MCBLogger.LogWarning("[SmrPathService] " + failure);
+                return 0;
+            }
+            placed[plan] = (p, r, sc);
+        }
+
         foreach (var plan in plans)
         {
             // The objects holding the renderers stay where the person put them (a "Meshes" folder, a moved body).
             if (plan.source.GetComponent<Renderer>() != null && plan.target.GetComponent<Renderer>() != null) continue;
+            bool inUnits = units != 1f && armaturePlan != null && plan.source != armaturePlan.source && plan.source.IsChildOf(armaturePlan.source);
+            var personScale = plan == armaturePlan ? plan.target.localScale : Vector3.one;
             // The model's top-level objects (its armature) stay where the avatar has them (root/Model/Armature).
             if (plan.target.parent != plan.parent && plan.source.parent != fbxRoot)
             {
@@ -405,14 +435,44 @@ public static class SmrPathService
                 Undo.SetTransformParent(plan.target, plan.parent, "Restore FBX Transform Hierarchy");
             }
             Undo.RecordObject(plan.target, "Restore FBX Transform State");
-            plan.target.localPosition = plan.source.localPosition;
-            plan.target.localRotation = plan.source.localRotation;
-            plan.target.localScale = plan.source.localScale;
+            if (placed.TryGetValue(plan, out var top))
+            {
+                plan.target.localPosition = top.position;
+                plan.target.localRotation = top.rotation;
+                plan.target.localScale = top.scale;
+            }
+            else
+            {
+                plan.target.localPosition = inUnits ? plan.source.localPosition * units : plan.source.localPosition;
+                plan.target.localRotation = plan.source.localRotation;
+                plan.target.localScale = units != 1f && plan == armaturePlan ? personScale : plan.source.localScale;
+            }
             EditorUtility.SetDirty(plan.target);
         }
 
         if (plans.Count > 0) failure = null;
         return plans.Count;
+    }
+
+    /// <summary>
+    /// How many of the person's units make one of the model's under the armature: the model's armature scale over the
+    /// person's, when the person rescaled the armature with its bones (the bones' local positions grew by as much as the
+    /// armature shrank, within 1%: the same body). 1 otherwise: an armature scaled on its own (a bigger avatar) is a pose,
+    /// carried like any other.
+    /// </summary>
+    internal static float PersonUnits(Transform armature, Vector3 modelScale, IEnumerable<(Transform bone, Vector3 modelPosition)> below)
+    {
+        if (armature == null) return 1f;
+        var scale = armature.localScale;
+        bool Uniform(Vector3 s) => s.x > 0f && Mathf.Abs(s.y - s.x) <= 1e-4f * s.x && Mathf.Abs(s.z - s.x) <= 1e-4f * s.x;
+        if (!Uniform(scale) || !Uniform(modelScale)) return 1f;
+        double shrink = scale.x / (double)modelScale.x;
+        if (Math.Abs(shrink - 1) <= 0.01) return 1f;
+        var ratios = below.Where(b => b.bone != null && b.modelPosition.sqrMagnitude > 1e-12f)
+            .Select(b => b.bone.localPosition.magnitude / (double)b.modelPosition.magnitude).OrderBy(r => r).ToList();
+        if (ratios.Count == 0) return 1f;
+        double grow = ratios[ratios.Count / 2];
+        return Math.Abs(grow * shrink - 1) <= 0.01 ? modelScale.x / scale.x : 1f;
     }
 
     /// <summary>

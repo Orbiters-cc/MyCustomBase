@@ -59,15 +59,19 @@ public static partial class NativeMeshPayloadService
     internal static bool IsGeneratedPayloadPath(string meshPath, CustomBaseVersion version, ModelFileData patch)
     {
         if (string.IsNullOrEmpty(meshPath)) return false;
+        // A payload converted to an avatar's units is the payload it converts.
+        meshPath = WithoutUnits(meshPath);
         string expected = GetGeneratedPayloadPath(version, patch, GetPayloadIdentity(patch));
         if (meshPath == expected) return true;
         string key = SharedPayloadKey(meshPath);
         return key != null && key == SharedPayloadKey(expected);
     }
 
-    // "<generated>/<assetId>/shared-<unity version>/<content hash>.asset" without its Unity version, else null.
+    // "<generated>/<assetId>/shared-<unity version>/<content hash>.asset" without its Unity version (nor the units it was
+    // converted to), else null.
     static string SharedPayloadKey(string path)
     {
+        path = WithoutUnits(path);
         if (string.IsNullOrEmpty(path) || !path.StartsWith(GeneratedFolder + "/", StringComparison.Ordinal)) return null;
         string[] parts = path.Substring(GeneratedFolder.Length + 1).Split('/');
         if (parts.Length != 3 || !parts[1].StartsWith("shared-", StringComparison.Ordinal)) return null;
@@ -127,9 +131,15 @@ public static partial class NativeMeshPayloadService
             Version = version,
             Include = path =>
             {
-                // A humanoid Avatar belongs to the payload it was generated from ("<payload>.humanoid-<key>.asset").
+                // A payload in an avatar's units (and its humanoid Avatar) is a cache of a conversion of the version's payload,
+                // hundreds of MB long to make: it stays while the version is downloaded, so going back and installing again
+                // reuses it. It goes once the version is removed, or with every unused generated asset when the person frees
+                // disk space (the cleanup of every version).
+                if (path.IndexOf(".units-", StringComparison.Ordinal) >= 0 && MCBUtils.IsVersionDownloaded(version)) return false;
+                // A humanoid Avatar belongs to the payload it was generated from ("<payload>.humanoid-<key>.asset"), a payload in
+                // an avatar's units to the one it converts ("<payload>.units-<key>.asset").
                 int humanoid = path.IndexOf(".humanoid-", StringComparison.Ordinal);
-                string payloadPath = humanoid >= 0 ? path.Substring(0, humanoid) + ".asset" : path;
+                string payloadPath = WithoutUnits(humanoid >= 0 ? path.Substring(0, humanoid) + ".asset" : path);
                 return payloadPath.StartsWith(versionFolder + "/", StringComparison.Ordinal) || IsSharedMeshForVersion(payloadPath, version);
             }
         };
@@ -175,14 +185,21 @@ public static partial class NativeMeshPayloadService
         return loaded;
     }
 
-    // To the Recycle Bin, never deleted for good: a file restored from it (or by Undo) is used again.
+    // To the Recycle Bin, never deleted for good: a file restored from it (or by Undo) is used again. Payloads in an avatar's
+    // units are the exception: made again from the version's payload whenever needed.
     private static GeneratedPayloadStorageInfo Discard(Cleanup cleanup, IEnumerable<string> candidates, HashSet<string> retained)
     {
         long Size(string path) => File.Exists(path) ? new FileInfo(path).Length : 0;
         var going = candidates.Where(path => !retained.Contains(path) && File.Exists(path))
             .ToDictionary(path => path, path => (bytes: Size(path) + Size(path + ".meta"), files: File.Exists(path + ".meta") ? 2 : 1), StringComparer.Ordinal);
         var failed = new List<string>();
-        if (going.Count > 0 && !(cleanup.Permanent ? AssetDatabase.DeleteAssets(going.Keys.ToArray(), failed) : AssetDatabase.MoveAssetsToTrash(going.Keys.ToArray(), failed)))
+        // A payload in an avatar's units is made again from the version's payload whenever it is needed: deleted for good,
+        // never hundreds of MB in the Recycle Bin.
+        var conversions = going.Keys.Where(path => path.IndexOf(".units-", StringComparison.Ordinal) >= 0).ToArray();
+        var trash = going.Keys.Except(conversions).ToArray();
+        if (conversions.Length > 0 && !AssetDatabase.DeleteAssets(conversions, failed))
+            MCBLogger.LogWarning("[NativeMeshPayload] Could not delete these unused converted meshes: " + string.Join(", ", failed));
+        if (trash.Length > 0 && !(cleanup.Permanent ? AssetDatabase.DeleteAssets(trash, failed) : AssetDatabase.MoveAssetsToTrash(trash, failed)))
             MCBLogger.LogWarning("[NativeMeshPayload] Could not move these unused generated meshes to the Recycle Bin: " + string.Join(", ", failed));
         var moved = going.Where(pair => !failed.Contains(pair.Key)).Select(pair => pair.Value).ToList();
         if (cleanup.Version != null)

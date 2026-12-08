@@ -345,6 +345,8 @@ public partial class VersionActions
         var offsets = BuildAppliedVersionAnimationPositionOffsetCache(version);
         var customization = VersionCustomization.Read(version.extraCustomization);
 
+        // Recorded inside the switch's Undo step: Redo brings back the installed version, not only its body.
+        if (!onlyWhenChanged) Undo.RecordObject(target, UpdateStateUndoName);
         target.appliedCustomBaseVersion = version;
         session.isCustomBase = true;
         session.currentIsCustom = false;
@@ -384,7 +386,9 @@ public partial class VersionActions
         if (session?.customBaseTarget == null) return;
 
         ModeService.Restore(session.customBaseTarget);
+        Undo.RecordObject(session.customBaseTarget, UpdateStateUndoName);
         session.customBaseTarget.appliedCustomization = new VersionCustomization();
+        session.customBaseTarget.appliedUnits = new AppliedUnits();
         session.customBaseTarget.appliedCustomBaseVersion = null;
         session.customBaseTarget.appliedCustomBaseAssetId = 0;
         session.customBaseTarget.versionOriginalModels.Clear();

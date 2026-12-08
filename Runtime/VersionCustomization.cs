@@ -277,6 +277,9 @@ public sealed class RendererLayoutConfiguration
     public bool bone;
     // Pose relative to the avatar root before the install and as the install left it.
     public Matrix4x4 baselineSpace, writtenSpace;
+    // The position, rotation and scale axes active constraints drove when the install was recorded (one bit each, X Y Z of
+    // position, then rotation, then scale). The written values are where the engine held them then.
+    public int driven;
 }
 // A renderer the install changed: its baseline fields (restored when it carries its baseline mesh again).
 [Serializable] public sealed class PoseLedgerRenderer

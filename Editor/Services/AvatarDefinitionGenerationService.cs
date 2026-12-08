@@ -317,9 +317,8 @@ public static partial class AvatarDefinitionGenerationService
                 var t = transforms[i];
                 // Exact comparison: Unity's == treats values 1e-5 apart as equal, and a rebind moves bones by about that much.
                 if (t == null || (t.localPosition.Equals(pose[i].localPosition) && t.localRotation.Equals(pose[i].localRotation) && t.localScale.Equals(pose[i].localScale))) continue;
-                t.localPosition = pose[i].localPosition;
-                t.localRotation = pose[i].localRotation;
-                t.localScale = pose[i].localScale;
+                // Bit for bit (the rotation setter would change the last bit of some rotations).
+                ConstraintEvaluation.Local.Write(t, pose[i].localPosition, pose[i].localRotation, pose[i].localScale);
             }
         }
         animator.avatar = null;

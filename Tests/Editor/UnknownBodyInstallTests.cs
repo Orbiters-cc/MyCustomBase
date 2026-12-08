@@ -177,26 +177,6 @@ public class UnknownBodyInstallTests
         Assert.That(NativeMeshPayloadService.InstallsOnAnyModel(Version()), Is.False, "a version without meshes");
         Assert.That(NativeMeshPayloadService.InstallsOnAnyModel(null), Is.False);
     }
-
-    // A model exported in centimetres (armature at scale 100) is refused before the version writes its skeleton.
-    [Test] public void ArmatureAtAnotherScaleIsRefused()
-    {
-        avatar = new GameObject("Centimetres");
-        var armature = new GameObject("Armature").transform; armature.SetParent(avatar.transform, false);
-        new GameObject("Hips").transform.SetParent(armature, false);
-        var payload = ScriptableObject.CreateInstance<NativeMeshPayloadAsset>();
-        try
-        {
-            payload.bones.Add(new NativeMeshPayloadBone { path = "Armature", localRotation = Quaternion.identity, localScale = Vector3.one });
-            payload.bones.Add(new NativeMeshPayloadBone { path = "Armature/Hips", localRotation = Quaternion.identity, localScale = Vector3.one });
-            Assert.DoesNotThrow(() => NativeMeshPayloadService.RefuseOtherArmatureScale(avatar.transform, payload));
-            armature.localScale = Vector3.one * 100f;
-            var error = Assert.Throws<InvalidOperationException>(() => NativeMeshPayloadService.RefuseOtherArmatureScale(avatar.transform, payload));
-            Assert.That(error.Message, Does.Contain("'Armature'").And.Contain("100").And.Contain("nothing was changed"));
-            Assert.That(armature.localScale, Is.EqualTo(Vector3.one * 100f));
-        }
-        finally { UnityEngine.Object.DestroyImmediate(payload); }
-    }
 }
 
 // The humanoid MCB builds for a version's skeleton is looked up by what it is made of: a Digitigrade Rexouium 1.7 (legs

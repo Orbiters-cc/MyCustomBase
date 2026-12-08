@@ -304,6 +304,8 @@ public partial class VersionActions
         bool done = false;
         try
         {
+            // Values pasted from another avatar: MCB acts on this avatar's own objects only.
+            if (target != null) OwnReferences.Adopt(target);
             // Nothing installed: going back has no version to remove (a migrated body still comes back).
             if (isReset && target != null && target.appliedCustomBaseAssetId == 0 && string.IsNullOrEmpty(target.appliedCustomBaseVersionString)
                 && NativeMeshPayloadService.ResolveAppliedGeneratedMeshRenderers(root).Count == 0)
@@ -370,6 +372,10 @@ public partial class VersionActions
     private static VersionPoseLedgerService.Snapshot CapturePose(MyCustomBase target, Transform root, List<GameObject> references,
         IReadOnlyDictionary<Transform, (Vector3 position, Quaternion rotation, Vector3 scale)> installedVersionUndone = null)
     {
+        // Recorded where the engine holds it: bones constraints drive, as Unity shows them once it has drawn a frame
+        // (constraints that never settle stay as the editor last showed them).
+        var evaluated = ConstraintEvaluation.Settle(root);
+        if (evaluated.Count > 0) MCBLogger.Log($"[MCB] {evaluated.Count} object(s) driven by constraints were put where their constraints hold them before the avatar was recorded.");
         var snapshot = VersionPoseLedgerService.Capture(root, references, target, installedVersionUndone);
         if (installedVersionUndone != null && installedVersionUndone.Count > 0)
             MCBLogger.Log($"[MCB] The installed version's pose on {installedVersionUndone.Count} bone(s) is not the avatar's own: it is not carried over.");
@@ -440,6 +446,9 @@ public partial class VersionActions
             if (carried > 0) MCBLogger.Log($"[MCB] {carried} bone(s) kept the avatar's own pose on the version.");
             int kept = VersionPoseLedgerService.KeepPlaces(poseSnapshot);
             if (kept > 0) MCBLogger.Log($"[MCB] {kept} object(s) on the armature (hair, props, clothing bones) kept their place on the body.");
+            // Bones constraints drive are where the constraints put them before clothing is rebound on them.
+            int settled = VersionPoseLedgerService.SettleConstraints(poseSnapshot);
+            if (settled > 0) MCBLogger.Log($"[MCB] {settled} object(s) driven by constraints were put where their constraints hold them on the version.");
             int rebound = VersionPoseLedgerService.RebindClothing(poseSnapshot);
             if (rebound > 0) MCBLogger.Log($"[MCB] {rebound} mesh(es) skinned to bones the version moved (clothing, hoodies) kept their shape: copies in {VersionPoseLedgerService.ReboundFolder}.");
         }
@@ -802,9 +811,11 @@ public partial class VersionActions
                 }
 
                 RestoreBackupsForVersion(versionForAssets, fbxPath, !versionUsesAdvancedMesh);
+                profile.Mark("Restored the model files' backups");
                 if (versionUsesAdvancedMesh)
                 {
                     int restoredTransforms = NativeMeshPayloadService.RestoreOriginalAuthoringPoseFromFbx(root, new[] { fbxPath });
+                    profile.Mark($"Put {restoredTransforms} transforms back in the base model's pose");
                     if (restoredTransforms == 0)
                     {
                         throw new InvalidOperationException("MCB could not find your avatar's bones in its original base model, so it cannot remove the version safely. Nothing was changed.");
@@ -820,10 +831,12 @@ public partial class VersionActions
                     {
                         throw new InvalidOperationException("MCB could not find any of your avatar's body parts in its original base model, so it cannot remove the version safely. Nothing was changed.");
                     }
+                    profile.Mark($"Put the base model's meshes back on {restoredRenderers} renderers");
                     WarnSkippedRenderers(missingRenderers);
                     NativeMeshPayloadService.RemoveGeneratedBones(session.customBaseTarget);
                     // After the skeleton is final: the Animator caches the bones it binds.
                     ApplyDefaultAvatarToRootForReset(root, versionForAssets);
+                    profile.Mark("Removed the version's bones and gave the avatar its base Avatar");
                 }
 
             }

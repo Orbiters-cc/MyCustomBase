@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using UnityEditor;
 using UnityEngine;
+using UnityEngine.Animations;
 
 /// <summary>
 /// The person's own pose around a version install. Before an install every transform under the avatar is recorded
@@ -439,6 +440,7 @@ internal static class VersionPoseLedgerService
                 if (!bones.ContainsKey(b.bone))
                     bones[b.bone] = new ReferenceBone { rest = new TransformState { position = b.position, rotation = b.rotation, scale = b.scale },
                         restRoot = Affine.FromMatrix(b.rootSpace), parentImage = b.parent };
+            InPersonUnits(bones, OwnSkeleton.ForAvatar(root).Armature);
             if (Choose(snapshot, bones, "the reference recorded at this avatar's first install (" + (owner.poseReference != null ? AssetDatabase.GetAssetPath(owner.poseReference) : "?") + ")"))
                 snapshot.referenceModel = owner.poseReference;
         }
@@ -467,6 +469,7 @@ internal static class VersionPoseLedgerService
                         parentImage = source.parent == model.transform ? root : skeleton[source.parent]
                     };
                 }
+                InPersonUnits(bones, skeleton.Armature);
             }
             if (!Choose(snapshot, bones, label)) continue;
             snapshot.referenceModel = model;
@@ -481,9 +484,13 @@ internal static class VersionPoseLedgerService
         // The body's own renderers: those standing for the model's renderers, and those on the armature carrying a model's
         // mesh. A mesh of the person's own skinned to the armature (a jacket) is clothing, not the body.
         var modelFiles = new HashSet<string>(candidates.Where(IsModelFile).Select(AssetDatabase.GetAssetPath).Where(p => p.Length > 0), StringComparer.OrdinalIgnoreCase);
+        // A second renderer showing a mesh one of the model's renderers already shows (a copy of the body as a garment) is
+        // the person's: the version replaces the model's renderers only, so this one keeps its shape like clothing.
+        var shown = new HashSet<Mesh>(own.Renderers.Values.Where(r => r != null && r.sharedMesh != null).Select(r => r.sharedMesh));
         foreach (var renderer in root.GetComponentsInChildren<SkinnedMeshRenderer>(true))
             if (own.Renderers.ContainsValue(renderer)
-                || own.IsOwnRenderer(renderer) && renderer.sharedMesh != null && modelFiles.Contains(AssetDatabase.GetAssetPath(renderer.sharedMesh))
+                || own.IsOwnRenderer(renderer) && renderer.sharedMesh != null && !shown.Contains(renderer.sharedMesh)
+                   && modelFiles.Contains(AssetDatabase.GetAssetPath(renderer.sharedMesh))
                 || renderer.transform.parent == root && baseNames.Contains(renderer.name))
             {
                 snapshot.ownRenderers.Add(renderer); snapshot.baseObjects.Add(renderer.transform);
@@ -556,7 +563,34 @@ internal static class VersionPoseLedgerService
             else if (t.parent != null && PrefabUtility.GetCorrespondingObjectFromSource(t.parent) == source.parent) parentImage = t.parent;
             bones[t] = new ReferenceBone { rest = TransformState.Of(source), restRoot = rest, model = source, parentImage = parentImage };
         }
+        InPersonUnits(bones, own.Armature);
         return bones;
+    }
+
+    /// <summary>
+    /// A reference rest in the person's units when the person rescaled the armature with its bones (as the base pose restore
+    /// writes it, <see cref="SmrPathService.PersonUnits"/>): the armature at the person's scale, the bones under it at
+    /// positions as many times larger. The same body: every bone's root-space rest only loses that scale.
+    /// </summary>
+    private static void InPersonUnits(Dictionary<Transform, ReferenceBone> bones, Transform armature)
+    {
+        if (armature == null || !bones.TryGetValue(armature, out var top)) return;
+        float units = SmrPathService.PersonUnits(armature, top.rest.scale,
+            bones.Where(p => p.Key != null && p.Key != armature && p.Key.IsChildOf(armature)).Select(p => (p.Key, p.Value.rest.position)));
+        if (units == 1f) return;
+        var shrink = Affine.TRS(Vector3.zero, Quaternion.identity, Vector3.one / units);
+        foreach (var pair in bones)
+        {
+            if (pair.Key == null || !pair.Key.IsChildOf(armature)) continue;
+            var rest = pair.Value.rest;
+            pair.Value.rest = new TransformState
+            {
+                parent = rest.parent, sibling = rest.sibling, active = rest.active, rotation = rest.rotation,
+                position = pair.Key == armature ? rest.position : rest.position * units,
+                scale = pair.Key == armature ? armature.localScale : rest.scale
+            };
+            pair.Value.restRoot = pair.Value.restRoot * shrink;
+        }
     }
 
     /// <summary>The chosen reference rest, to keep on the avatar for its later installs.</summary>
@@ -660,7 +694,7 @@ internal static class VersionPoseLedgerService
                     if (!person.SamePoseExactly(t))
                     {
                         Undo.RecordObject(t, "Keep the avatar's pose");
-                        t.localPosition = person.position; t.localRotation = person.rotation; t.localScale = person.scale;
+                        ConstraintEvaluation.Local.Write(t, person.position, person.rotation, person.scale);
                         EditorUtility.SetDirty(t);
                         carried++;
                     }
@@ -727,8 +761,9 @@ internal static class VersionPoseLedgerService
     /// <summary>
     /// After the carry: every object that is not the version's own (props, clothing bones, outfits, accessories), active
     /// or not, keeps the place it had relative to the avatar root, whatever the version did to the bone it hangs from.
+    /// Objects in <paramref name="skip"/> (those constraints drive) are left where they are.
     /// </summary>
-    public static int KeepPlaces(Snapshot snapshot)
+    public static int KeepPlaces(Snapshot snapshot, ICollection<Transform> skip = null)
     {
         if (snapshot == null || snapshot.root == null) return 0;
         var root = snapshot.root;
@@ -739,7 +774,7 @@ internal static class VersionPoseLedgerService
             if (t == root) continue;
             var parent = t.parent != null && current.TryGetValue(t.parent, out var pc) ? pc : Affine.Identity();
             if (snapshot.transforms.TryGetValue(t, out var was) && t.parent == was.parent && !snapshot.reference.ContainsKey(t) && !snapshot.baseObjects.Contains(t)
-                && snapshot.rootSpace.TryGetValue(t, out var place))
+                && snapshot.rootSpace.TryGetValue(t, out var place) && (skip == null || !skip.Contains(t)))
             {
                 var now = parent * Affine.Local(t);
                 if (!SamePose(now, place) && WriteLocal(t, parent.Inverse() * place, "Keep objects on the body")) kept++;
@@ -881,11 +916,18 @@ internal static class VersionPoseLedgerService
     private static bool Owned(MigrationBaseline baseline, Component component) =>
         baseline != null && component != null && (component is SkinnedMeshRenderer smr && baseline.renderers.Contains(smr) || baseline.objects.Contains(component.gameObject));
 
-    /// <summary>Once the install has completely finished: what it left different goes in the ledger.</summary>
+    /// <summary>
+    /// Once the install has completely finished: what it left different goes in the ledger. What the install wrote is
+    /// recorded where the engine holds it (the avatar's constraints evaluated first, a no-op after
+    /// <see cref="SettleConstraints"/>), with the axes the constraints drive then: going back judges the person's edits
+    /// against those values, whichever constraints are on the avatar by then.
+    /// </summary>
     public static void Record(MyCustomBase owner, Snapshot snapshot, MigrationBaseline inherited = null)
     {
         var ledger = new PoseLedger { recorded = true, session = EditorSession(), animatorRecorded = snapshot.hasAnimator, animatorAvatar = snapshot.animatorAvatar };
         var root = snapshot.root;
+        ConstraintEvaluation.Settle(root);
+        var driven = Driven(root);
         var now = RootSpace(root);
         foreach (var pair in snapshot.transforms)
         {
@@ -893,7 +935,9 @@ internal static class VersionPoseLedgerService
             if (t == null) continue;
             // Going back puts back what the avatar really had: an old version's pose goes with its meshes.
             var b = snapshot.held.TryGetValue(t, out var held) ? held : pair.Value;
-            if (t.parent == b.parent && t.GetSiblingIndex() == b.sibling && t.gameObject.activeSelf == b.active && b.SamePoseExactly(t)) continue;
+            // An object constraints drive is recorded even unchanged: going back knows which axes they drove at install.
+            if (t.parent == b.parent && t.GetSiblingIndex() == b.sibling && t.gameObject.activeSelf == b.active && b.SamePoseExactly(t)
+                && !driven.ContainsKey(t)) continue;
             ledger.entries.Add(new PoseLedgerEntry
             {
                 transform = t, parent = b.parent, sibling = b.sibling, active = b.active,
@@ -902,7 +946,8 @@ internal static class VersionPoseLedgerService
                 writtenPosition = t.localPosition, writtenRotation = t.localRotation, writtenScale = t.localScale,
                 bone = snapshot.baseObjects.Contains(t) || snapshot.reference.ContainsKey(t),
                 baselineSpace = snapshot.heldSpace.TryGetValue(t, out var was) || snapshot.rootSpace.TryGetValue(t, out was) ? was.ToMatrix() : Matrix4x4.identity,
-                writtenSpace = now.TryGetValue(t, out var written) ? written.ToMatrix() : Matrix4x4.identity
+                writtenSpace = now.TryGetValue(t, out var written) ? written.ToMatrix() : Matrix4x4.identity,
+                driven = driven.TryGetValue(t, out var drive) ? drive.Bits : 0
             });
         }
         foreach (var pair in snapshot.renderers)
@@ -980,6 +1025,7 @@ internal static class VersionPoseLedgerService
         var wanted = new Dictionary<Transform, TransformState>();
         var ledgered = new HashSet<Transform>();
         var moved = new List<PoseLedgerEntry>();
+        var driven = Driven(root);
         foreach (var e in pending.entries)
         {
             var t = e.transform;
@@ -993,13 +1039,22 @@ internal static class VersionPoseLedgerService
                 // Moved elsewhere by the person meanwhile: their parent stays.
                 if (now.parent != e.writtenParent || e.parent == null) state.parent = now.parent;
                 if (now.active != e.writtenActive) state.active = now.active;
-                if (!(Same(now.position, e.writtenPosition) && Same(now.rotation, e.writtenRotation) && Same(now.scale, e.writtenScale)))
+                // The channels an active constraint drives hold whatever it wrote last, whenever the editor evaluated it:
+                // they are not the person's edit. A person's own edit on a driven channel cannot survive anyway: the
+                // constraint writes over it each time it is evaluated. Every other channel is compared with what the
+                // install left, where the engine held it (Record): a constraint removed meanwhile left its last value
+                // there, which is no edit either.
+                driven.TryGetValue(t, out var drive);
+                var position = drive.Position(now.position, e.writtenPosition);
+                var rotation = drive.Rotation(now.rotation, e.writtenRotation);
+                var scale = drive.Scale(now.scale, e.writtenScale);
+                if (!(Same(position, e.writtenPosition) && Same(rotation, e.writtenRotation) && Same(scale, e.writtenScale)))
                 {
                     if (e.bone)
                     {
-                        state.position = e.position + (now.position - e.writtenPosition);
-                        state.rotation = (e.rotation * (Quaternion.Inverse(e.writtenRotation) * now.rotation)).normalized;
-                        state.scale = Vector3.Scale(e.scale, Ratio(now.scale, e.writtenScale));
+                        state.position = e.position + (position - e.writtenPosition);
+                        state.rotation = (e.rotation * (Quaternion.Inverse(e.writtenRotation) * rotation)).normalized;
+                        state.scale = Vector3.Scale(e.scale, Ratio(scale, e.writtenScale));
                     }
                     else moved.Add(e);
                 }
@@ -1024,6 +1079,11 @@ internal static class VersionPoseLedgerService
             var parent = e.transform.parent == null ? Affine.Identity() : RootSpaceOf(root, e.transform.parent);
             WriteLocal(e.transform, parent.Inverse() * place, step);
         }
+        // Every bone a constraint drives where the engine holds it on the avatar as it is back, whatever changed meanwhile
+        // (a constraint added or removed, a weight, a source or its place): the same as on an avatar that never had the
+        // version, evaluated now. Constraints that never settle (a loop) are left where the ledger put them back: where
+        // they were before the install.
+        ConstraintEvaluation.Settle(root);
         PutMissing(pending.before.missing.Where(m => !Owned(migration, m.owner)), pending.sameSession);
         if (migration == null && pending.animatorRecorded)
         {
@@ -1041,10 +1101,173 @@ internal static class VersionPoseLedgerService
         EditorUtility.SetDirty(owner);
     }
 
+    /// <summary>
+    /// The installed version changes these objects itself (its modes): call before the change (<paramref name="after"/>
+    /// false) and after it. Going back then puts back what the person had before the install, and only what differs
+    /// from the version's last write counts as the person's edit (a mode's ear pose stayed on the base after going back).
+    /// </summary>
+    internal static void VersionWrites(MyCustomBase owner, Transform root, ICollection<Transform> objects, bool after)
+    {
+        var ledger = owner != null ? owner.poseLedger : null;
+        if (ledger == null || !ledger.recorded || root == null) return;
+        var driven = after ? Driven(root) : null;
+        foreach (var t in objects)
+        {
+            if (t == null || t == root) continue;
+            var e = ledger.entries.FirstOrDefault(x => x != null && x.transform == t);
+            if (e == null)
+            {
+                // Not changed by the install: as it is now, it is what the person had.
+                if (after) continue;
+                ledger.entries.Add(e = new PoseLedgerEntry
+                {
+                    transform = t, parent = t.parent, sibling = t.GetSiblingIndex(), active = t.gameObject.activeSelf,
+                    position = t.localPosition, rotation = t.localRotation, scale = t.localScale, bone = true,
+                    baselineSpace = RootSpaceOf(root, t).ToMatrix()
+                });
+            }
+            else if (!after) continue;
+            e.writtenParent = t.parent; e.writtenActive = t.gameObject.activeSelf;
+            e.writtenPosition = t.localPosition; e.writtenRotation = t.localRotation; e.writtenScale = t.localScale;
+            e.writtenSpace = RootSpaceOf(root, t).ToMatrix();
+            if (driven != null && driven.TryGetValue(t, out var drive)) e.driven |= drive.Bits;
+        }
+    }
+
     private static int Depth(Transform t) { int d = 0; for (var n = t; n != null; n = n.parent) d++; return d; }
+
+    /// <summary>
+    /// The position, rotation and scale axes of an object that active constraints drive. A constraint that is
+    /// disabled, inactive or at weight 0 drives nothing.
+    /// </summary>
+    internal struct Drive
+    {
+        public bool px, py, pz, rx, ry, rz, sx, sy, sz;
+
+        public void Add(Axis position, Axis rotation, Axis scale)
+        {
+            px |= (position & Axis.X) != 0; py |= (position & Axis.Y) != 0; pz |= (position & Axis.Z) != 0;
+            rx |= (rotation & Axis.X) != 0; ry |= (rotation & Axis.Y) != 0; rz |= (rotation & Axis.Z) != 0;
+            sx |= (scale & Axis.X) != 0; sy |= (scale & Axis.Y) != 0; sz |= (scale & Axis.Z) != 0;
+        }
+
+        /// <summary><paramref name="now"/> with the driven axes as the version wrote them.</summary>
+        public Vector3 Position(Vector3 now, Vector3 written) => new Vector3(px ? written.x : now.x, py ? written.y : now.y, pz ? written.z : now.z);
+        public Vector3 Scale(Vector3 now, Vector3 written) => new Vector3(sx ? written.x : now.x, sy ? written.y : now.y, sz ? written.z : now.z);
+
+        /// <summary>
+        /// Rotation constraints switch Euler angles (Unity's): the undriven angles are the person's. Undriven angles
+        /// equal to a thousandth of a degree (the Euler round trip's noise) mean no edit.
+        /// </summary>
+        public Quaternion Rotation(Quaternion now, Quaternion written)
+        {
+            if (!rx && !ry && !rz) return now;
+            if (rx && ry && rz) return written;
+            Vector3 n = now.eulerAngles, w = written.eulerAngles;
+            bool edited = (!rx && !Close(n.x, w.x)) || (!ry && !Close(n.y, w.y)) || (!rz && !Close(n.z, w.z));
+            return edited ? Quaternion.Euler(rx ? w.x : n.x, ry ? w.y : n.y, rz ? w.z : n.z) : written;
+        }
+
+        private static bool Close(float a, float b) => Mathf.Abs(Mathf.DeltaAngle(a, b)) <= 0.001f;
+
+        /// <summary>The axes as <see cref="PoseLedgerEntry.driven"/> keeps them.</summary>
+        public int Bits => (px ? 1 : 0) | (py ? 2 : 0) | (pz ? 4 : 0) | (rx ? 8 : 0) | (ry ? 16 : 0) | (rz ? 32 : 0) | (sx ? 64 : 0) | (sy ? 128 : 0) | (sz ? 256 : 0);
+    }
+
+    private const Axis AllAxes = Axis.X | Axis.Y | Axis.Z;
+
+    /// <summary>What the avatar's active Unity and VRChat constraints drive, per object they move.</summary>
+    internal static Dictionary<Transform, Drive> Driven(Transform root)
+    {
+        var result = new Dictionary<Transform, Drive>();
+        if (root == null) return result;
+        void Add(Transform t, Axis position, Axis rotation, Axis scale)
+        {
+            if (t == null) return;
+            result.TryGetValue(t, out var drive);
+            drive.Add(position, rotation, scale);
+            result[t] = drive;
+        }
+        // A constraint on an inactive object (or an inactive parent) never runs, whatever its own switches say.
+        bool On(Behaviour b, IConstraint c) => b.isActiveAndEnabled && c.constraintActive && c.weight > 0f;
+        foreach (var c in root.GetComponentsInChildren<PositionConstraint>(true))
+            if (On(c, c)) Add(c.transform, c.translationAxis, Axis.None, Axis.None);
+        foreach (var c in root.GetComponentsInChildren<RotationConstraint>(true))
+            if (On(c, c)) Add(c.transform, Axis.None, c.rotationAxis, Axis.None);
+        foreach (var c in root.GetComponentsInChildren<ScaleConstraint>(true))
+            if (On(c, c)) Add(c.transform, Axis.None, Axis.None, c.scalingAxis);
+        foreach (var c in root.GetComponentsInChildren<ParentConstraint>(true))
+            if (On(c, c)) Add(c.transform, c.translationAxis, c.rotationAxis, Axis.None);
+        foreach (var c in root.GetComponentsInChildren<AimConstraint>(true))
+            if (On(c, c)) Add(c.transform, Axis.None, c.rotationAxis, Axis.None);
+        // A look-at constraint has no axis switches: it sets the whole rotation.
+        foreach (var c in root.GetComponentsInChildren<LookAtConstraint>(true))
+            if (On(c, c)) Add(c.transform, Axis.None, AllAxes, Axis.None);
+
+        // A VRChat constraint moves its target (itself when it has none). Frozen to the world, it holds the target's
+        // whole position and rotation whatever its axis switches say.
+        foreach (var c in root.GetComponentsInChildren<VRC.Dynamics.VRCConstraintBase>(true))
+        {
+            if (!c.isActiveAndEnabled || !c.IsActive || !(c.GlobalWeight > 0f)) continue;
+            Axis position = Axis.None, rotation = Axis.None, scale = Axis.None;
+            if (c is VRC.Dynamics.ManagedTypes.VRCPositionConstraintBase p)
+                position = Axes(p.AffectsPositionX, p.AffectsPositionY, p.AffectsPositionZ);
+            else if (c is VRC.Dynamics.ManagedTypes.VRCRotationConstraintBase r)
+                rotation = Axes(r.AffectsRotationX, r.AffectsRotationY, r.AffectsRotationZ);
+            else if (c is VRC.Dynamics.ManagedTypes.VRCScaleConstraintBase s)
+                scale = Axes(s.AffectsScaleX, s.AffectsScaleY, s.AffectsScaleZ);
+            else if (c is VRC.Dynamics.ManagedTypes.VRCParentConstraintBase pr)
+            {
+                position = Axes(pr.AffectsPositionX, pr.AffectsPositionY, pr.AffectsPositionZ);
+                rotation = Axes(pr.AffectsRotationX, pr.AffectsRotationY, pr.AffectsRotationZ);
+            }
+            else if (c is VRC.Dynamics.ManagedTypes.VRCAimConstraintBase a)
+                rotation = Axes(a.AffectsRotationX, a.AffectsRotationY, a.AffectsRotationZ);
+            else if (c is VRC.Dynamics.ManagedTypes.VRCLookAtConstraintBase)
+                rotation = AllAxes;
+            if (c.FreezeToWorld) { position = AllAxes; rotation = AllAxes; }
+            Add(c.TargetTransform != null ? c.TargetTransform : c.transform, position, rotation, scale);
+        }
+        return result;
+    }
+
+    private static Axis Axes(bool x, bool y, bool z) => (x ? Axis.X : Axis.None) | (y ? Axis.Y : Axis.None) | (z ? Axis.Z : Axis.None);
 
     private static Vector3 Ratio(Vector3 a, Vector3 b) =>
         new Vector3(b.x != 0f ? a.x / b.x : 1f, b.y != 0f ? a.y / b.y : 1f, b.z != 0f ? a.z / b.z : 1f);
+
+    /// <summary>
+    /// After <see cref="CarryPose"/> and <see cref="KeepPlaces"/>, before <see cref="RebindClothing"/>: the engine evaluates
+    /// the avatar's constraints now (<see cref="ConstraintEvaluation"/>), as the next frame Unity draws would, and objects
+    /// that are not the version's go back to their place, until nothing moves. Clothing is then rebound on bones that stay
+    /// where they are: evaluated later, a neck an aim constraint turns took the head and a garment fitted before with it
+    /// (22 mm on a metre Digi), a Jax's digitigrade legs following its plantigrade ones through 36 constraints moved a
+    /// garment 4.7 mm. Whatever drives a bone (Unity's constraints or VRChat's, any axes, offsets, weights or sources), the
+    /// result is the engine's own. Returns the objects the constraints moved.
+    /// Constraints that never settle (a cycle: each evaluation moves them further) leave the avatar exactly as it was before
+    /// this step: after <see cref="ConstraintEvaluation.MaxPasses"/> evaluations every object goes back to where the install
+    /// had put it, clothing is rebound on that, and 0 is returned. Going back still gives the person's pose: the axes those
+    /// constraints drive are recorded as theirs (<see cref="Record"/>), and get the person's values from before the install.
+    /// </summary>
+    public static int SettleConstraints(Snapshot snapshot)
+    {
+        if (snapshot == null || snapshot.root == null) return 0;
+        var root = snapshot.root;
+        var driven = new HashSet<Transform>(Driven(root).Keys);
+        var start = root.GetComponentsInChildren<Transform>(true).ToDictionary(t => t, ConstraintEvaluation.Local.Of);
+        var moved = new HashSet<Transform>();
+        for (int pass = 0; pass < ConstraintEvaluation.MaxPasses; pass++)
+        {
+            var now = ConstraintEvaluation.Run(root);
+            if (now.Count == 0) return moved.Count;
+            moved.UnionWith(now);
+            KeepPlaces(snapshot, driven);
+        }
+        int back = ConstraintEvaluation.Local.PutBack(start, "Keep the avatar's pose");
+        MCBLogger.LogWarning($"[MCB] Some of the avatar's constraints never settle (they follow each other in a loop: {string.Join(", ", moved.Take(6).Select(t => t.name))}): "
+                             + $"MCB left the {back} object(s) they moved where the version put them. Unity keeps moving them on every frame it draws.");
+        return 0;
+    }
 
     /// <summary>
     /// The Animator caches each bone's default pose when it binds: once every final value is written, it binds again on
@@ -1097,7 +1320,8 @@ internal static class VersionPoseLedgerService
             if (!state.SamePoseExactly(t))
             {
                 Undo.RecordObject(t, step);
-                t.localPosition = state.position; t.localRotation = state.rotation; t.localScale = state.scale;
+                // Bit for bit: what the avatar had is what it gets back.
+                ConstraintEvaluation.Local.Write(t, state.position, state.rotation, state.scale);
                 EditorUtility.SetDirty(t);
             }
             if (t.gameObject.activeSelf != state.active)

@@ -29,13 +29,14 @@ internal static partial class BlenderExportImport
     private const double CleanupDelaySeconds = 30;
 
     private static readonly Regex ImportFileName = new Regex(@"^\d{2}_.+(\.fbx|Avatar\.asset)$", RegexOptions.IgnoreCase);
-    private static readonly Regex PreviewFileName = new Regex(@"^[0-9a-f]{32}(\.humanoid-[0-9a-f]{16})?\.asset$", RegexOptions.IgnoreCase);
+    private static readonly Regex PreviewFileName = new Regex(@"^[0-9a-f]{32}(\.units-[0-9a-f]{8}([0-9a-f]{8})?)?(\.humanoid-[0-9a-f]{16})?\.asset$", RegexOptions.IgnoreCase);
     private static readonly Regex AdvancedCopyName = new Regex(@"^\d{2}_.+\.fbx$", RegexOptions.IgnoreCase);
 
     /// <summary>An imported export or its generated Avatar, by its file name ("NN_….fbx", "NN_…Avatar.asset").</summary>
     internal static bool IsImportFile(string path) => ImportFileName.IsMatch(Path.GetFileName(path ?? ""));
 
-    /// <summary>A preview payload or its humanoid Avatar, by its file name ("&lt;hash&gt;.asset", "&lt;hash&gt;.humanoid-&lt;key&gt;.asset").</summary>
+    /// <summary>A preview payload, its copy in an avatar's units or a humanoid Avatar of either, by its file name ("&lt;hash&gt;.asset",
+    /// "&lt;hash&gt;.units-&lt;key&gt;.asset", "&lt;hash&gt;.humanoid-&lt;key&gt;.asset").</summary>
     internal static bool IsPreviewFile(string path) => PreviewFileName.IsMatch(Path.GetFileName(path ?? ""));
 
     /// <summary>A copy of an advanced-mesh export, by its file name ("NN_….fbx").</summary>

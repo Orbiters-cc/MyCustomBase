@@ -249,7 +249,9 @@ public static class MCBAuthoringService
             + string.Join(", ", (offered?.assets ?? new List<AvatarDiscoveredAsset>()).Select(a => a.id + " " + a.name)) + ".");
         // As the gallery does when the member picks it: the session lists and applies this asset's versions.
         editor.Select(asset, refreshVersions: false);
-        editor.SyncBaseFbxFilesFromSelectedAsset();
+        // The base models as the window detects them when it opens (its delayed detection has not run on an avatar
+        // instantiated just now): the asset's source files, else the avatar's own models.
+        editor.RedetectBaseFbx();
         var fetch = AsyncVersionService.Instance.FetchVersionsAsync(editor.GetCurrentFBXPath(), editor.authToken, assetId, useCache: false,
             sourceVersionKey: OriginalBaseLibrary.ActiveKey(asset));
         while (!fetch.IsCompleted) yield return null;

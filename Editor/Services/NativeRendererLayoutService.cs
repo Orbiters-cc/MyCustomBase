@@ -40,11 +40,11 @@ public static class NativeRendererLayoutService
         var originals = originalSlots.Keys.ToArray();
 
         // Resolve every destination and material before changing the scene.
-        var targets = new List<(RendererSlotNames entry, SkinnedMeshRenderer renderer, Transform parent)>();
+        var targets = new List<(RendererSlotNames entry, SkinnedMeshRenderer renderer, Transform parent, Transform occupant)>();
         foreach (var entry in layout.renderers)
         {
             var renderer = FindRenderer(root, entry.path);
-            Transform parent = null;
+            Transform parent = null, occupant = null;
             if (renderer != null && !originalSlots.ContainsKey(renderer))
                 throw new InvalidOperationException($"Your avatar has its own mesh '{AnimationUtility.CalculateTransformPath(renderer.transform, root)}' where the version puts its '{entry.path}' "
                     + "(clothing or a mesh that is not your base's). Nothing was changed. Rename that object, then install again.");
@@ -52,14 +52,12 @@ public static class NativeRendererLayoutService
             {
                 parent = ResolveParent(root, entry.path, originals);
                 string name = entry.path.Substring(entry.path.LastIndexOf('/') + 1);
-                var occupant = Enumerable.Range(0, parent.childCount).Select(parent.GetChild).FirstOrDefault(t => t.name == name);
-                // E.g. a "TailMesh" folder holding two tail options (Rexouium 1.7's alternate Digitigrade setup).
-                if (occupant != null)
-                    throw new InvalidOperationException($"Your avatar has an object '{AnimationUtility.CalculateTransformPath(occupant, root)}' that is not a mesh"
-                        + (occupant.childCount > 0 ? " (it holds " + string.Join(", ", Enumerable.Range(0, Math.Min(occupant.childCount, 4)).Select(i => "'" + occupant.GetChild(i).name + "'")) + ")" : "")
-                        + $" where the version puts its '{name}'. Nothing was changed. Rename that object (and switch off the meshes in it you no longer want), then install again.");
+                // An object of that name that is not a mesh (a "TailMesh" folder holding two tail options: Rexouium 1.7's
+                // alternate Digitigrade setup) stays as it is: the version's mesh goes just before it, where its name finds
+                // the mesh first, and the base's meshes in it are hidden like the pieces the version replaces.
+                occupant = Enumerable.Range(0, parent.childCount).Select(parent.GetChild).FirstOrDefault(t => t.name == name);
             }
-            targets.Add((entry, renderer, parent));
+            targets.Add((entry, renderer, parent, occupant));
         }
         // Prefer each destination's own original slots, then any base renderer declaring the slot name.
         var lenders = targets.Where(t => t.renderer != null && originalSlots.ContainsKey(t.renderer)).Select(t => t.renderer)
@@ -82,7 +80,8 @@ public static class NativeRendererLayoutService
         var unmatched = targets.SelectMany((t, i) => t.entry.slots.Where((slot, s) => assigned[i][s] == null).Select(slot => t.entry.path + " / " + slot)).ToArray();
         if (unmatched.Length > 0)
             MCBLogger.LogWarning("[MCB] No material on this avatar matches these custom material slots: " + string.Join(", ", unmatched) + ". Assign their materials on the renderer.");
-        var hidden = originals.Where(r => layout.hide.Contains(r.name) && !targets.Any(t => t.renderer == r)).ToArray();
+        var hidden = originals.Where(r => (layout.hide.Contains(r.name) || targets.Any(t => t.occupant != null && r.transform.IsChildOf(t.occupant)))
+            && !targets.Any(t => t.renderer == r)).ToArray();
 
         Undo.RecordObject(owner, "Track original renderer layout");
         foreach (var renderer in targets.Select(t => t.renderer).Where(r => r != null).Concat(hidden).Distinct())
@@ -101,6 +100,7 @@ public static class NativeRendererLayoutService
                 var go = new GameObject(targets[i].entry.path.Substring(targets[i].entry.path.LastIndexOf('/') + 1));
                 Undo.RegisterCreatedObjectUndo(go, "Create custom renderer");
                 go.transform.SetParent(targets[i].parent, false);
+                if (targets[i].occupant != null) go.transform.SetSiblingIndex(targets[i].occupant.GetSiblingIndex());
                 renderer = Undo.AddComponent<SkinnedMeshRenderer>(go);
                 if (donor != null)
                 {
@@ -178,7 +178,12 @@ public static class NativeRendererLayoutService
     private static SkinnedMeshRenderer FindRenderer(Transform root, string path)
     {
         var exact = root.Find(path);
-        if (exact != null) return exact.GetComponent<SkinnedMeshRenderer>();
+        if (exact != null)
+        {
+            var renderer = exact.GetComponent<SkinnedMeshRenderer>();
+            var namesake = renderer != null ? null : OwnSkeleton.Namesake(root, path);
+            return renderer != null ? renderer : namesake != null ? namesake.GetComponent<SkinnedMeshRenderer>() : null;
+        }
         // The avatar may sit under an organizer object: accept one renderer whose path ends with the recorded one.
         string suffix = "/" + path;
         var matches = root.GetComponentsInChildren<SkinnedMeshRenderer>(true)

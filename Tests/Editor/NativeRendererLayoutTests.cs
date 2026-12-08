@@ -90,6 +90,47 @@ public class NativeRendererLayoutTests
         Assert.That(clothing.sharedMaterials, Is.EqualTo(m));
     }
 
+    // Rexouium 1.7's alternate Digitigrade setup: a "TailMesh" folder holding two tails, where the version puts its own
+    // "TailMesh". The folder stays; the version's tail goes before it, where its path finds the mesh (animations toggling
+    // "TailMesh" toggle the version's tail), and the base's tails in the folder are hidden until going back.
+    [Test]
+    public void AVersionMeshNamedLikeAFolderGoesBesideItAndHidesTheBaseMeshesInIt()
+    {
+        var root = Own(new GameObject("Avatar"));
+        var owner = root.AddComponent<MyCustomBase>();
+        var m = Materials(2);
+        var body = Child(root, "Body", new[] { m[0] });
+        var folder = new GameObject("TailMesh").transform; folder.SetParent(root.transform);
+        var after = new GameObject("Other").transform; after.SetParent(root.transform);
+        var oldTail = Child(folder.gameObject, "TailMesh_OLD_UVs", new[] { m[1] });
+        var newTail = Child(folder.gameObject, "TailMesh_NEW_UVs", new[] { m[1] });
+        newTail.enabled = false;
+        var own = Child(folder.gameObject, "Tail ribbon", new[] { m[1] });
+        var order = Enumerable.Range(0, root.transform.childCount).Select(root.transform.GetChild).ToArray();
+        var layout = Layout(("Body", new[] { "BodyMatt" }), ("TailMesh", new[] { "TailMatt" }));
+        var slots = new Dictionary<SkinnedMeshRenderer, string[]> { [body] = new[] { "BodyMatt" }, [oldTail] = new[] { "TailMatt" }, [newTail] = new[] { "TailMatt" } };
+
+        for (int cycle = 0; cycle < 2; cycle++)
+        {
+            NativeRendererLayoutService.Apply(owner, layout, slots);
+            var tail = root.transform.Find("TailMesh");
+            Assert.That(tail, Is.Not.SameAs(folder), "the version's tail comes first by its path");
+            Assert.That(tail.GetComponent<SkinnedMeshRenderer>().sharedMaterials, Is.EqualTo(new[] { m[1] }));
+            Assert.That(tail.GetSiblingIndex(), Is.EqualTo(folder.GetSiblingIndex() - 1));
+            Assert.That(OwnSkeleton.Namesake(root.transform, "TailMesh"), Is.SameAs(tail));
+            Assert.That(oldTail.enabled || newTail.enabled, Is.False, "the base's tails are hidden");
+            Assert.That(own.enabled && folder.gameObject.activeSelf, Is.True, "the folder and what is not the base's stay");
+
+            owner.appliedCustomization = new VersionCustomization { rendererLayout = layout };
+            NativeRendererLayoutService.Restore(owner);
+            Assert.That(Enumerable.Range(0, root.transform.childCount).Select(root.transform.GetChild), Is.EqualTo(order));
+            Assert.That(oldTail.enabled, Is.True);
+            Assert.That(newTail.enabled, Is.False, "each tail as the person had it");
+            Assert.That(owner.nativeGeneratedRenderers, Is.Empty);
+            Assert.That(owner.nativeRendererOriginalStates, Is.Empty);
+        }
+    }
+
     [Test]
     public void BlenderDuplicateSuffixesCompareAsTheirSlot()
     {
