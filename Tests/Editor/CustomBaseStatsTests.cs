@@ -107,6 +107,62 @@ public class CustomBaseStatsTests
     }
 
     [Test]
+    public void MissingMappedRendererNeverMeasuresTheRestOfTheModel()
+    {
+        var mesh = MakeMesh("Shirt", 3, 1, 0, false);
+        var model = MakeModelRoot("Model", ("Shirt", mesh, null));
+        var bindings = new[] { new ModelFileSmrPathData { fbxMeshPath = "Body", meshName = "Body" } };
+        Assert.Throws<System.IO.InvalidDataException>(() =>
+            CustomBaseStatsService.MeasureModelPair(model, model, bindings, false, null, out _, out _));
+    }
+
+    [Test]
+    public void IncompleteBuildOmitsTheWholeComparison()
+    {
+        var known = new FileManagerService.ModelFilePackageEntry {
+            originalBaseStats = new CustomBaseStatValues(), customBaseStats = new CustomBaseStatValues()
+        };
+        Assert.IsNull(CustomBaseStatsService.ComputeForBuild(new[] { known, new FileManagerService.ModelFilePackageEntry() }, null, false, null, null));
+    }
+
+    [Test]
+    public void PartialMissingBindingOrSimilarNameThrowsInsteadOfPartialComparison()
+    {
+        var bodyOrig = MakeMesh("Body", 6, 1, 2, false);
+        var headOrig = MakeMesh("Head", 4, 1, 1, false);
+        var bodyCustom = MakeMesh("Body", 8, 1, 3, false);
+        var headSimilar = MakeMesh("Head_Alt", 4, 1, 1, false);
+
+        var origRoot = MakeModelRoot("Orig", ("Body", bodyOrig, null), ("Head", headOrig, null));
+        var customMissingHead = MakeModelRoot("CustomMissingHead", ("Body", bodyCustom, null));
+        var customSimilarHead = MakeModelRoot("CustomSimilarHead", ("Body", bodyCustom, null), ("Head_Alt", headSimilar, null));
+
+        var bindings = new[]
+        {
+            new ModelFileSmrPathData { avatarPath = "Body", fbxMeshPath = "Body", meshName = "Body", rendererName = "Body" },
+            new ModelFileSmrPathData { avatarPath = "Head", fbxMeshPath = "Head", meshName = "Head", rendererName = "Head" },
+        };
+
+        var missingEx = Assert.Throws<System.IO.InvalidDataException>(() =>
+            CustomBaseStatsService.MeasureModelPair(origRoot, customMissingHead, bindings, false, null, out _, out _));
+        StringAssert.Contains("Head", missingEx.Message);
+
+        var similarEx = Assert.Throws<System.IO.InvalidDataException>(() =>
+            CustomBaseStatsService.MeasureModelPair(origRoot, customSimilarHead, bindings, false, null, out _, out _));
+        StringAssert.Contains("Head", similarEx.Message);
+    }
+
+    [Test]
+    public void UnreadableMeshWithBlendshapesThrowsInsteadOfReturningZeroBytes()
+    {
+        var mesh = MakeMesh("Body", 6, 1, 2, false);
+        mesh.UploadMeshData(markNoLongerReadable: true);
+        Assert.IsFalse(mesh.isReadable);
+        Assert.Throws<System.IO.InvalidDataException>(() =>
+            CustomBaseStatsService.MeasureMeshList(new[] { mesh }, stripNonDynamicNormals: false, keepDynamicNormalShape: null, assumeReadable: false));
+    }
+
+    [Test]
     public void ExactCountsAndSignedDeltas_PositiveAndNegative()
     {
         var origMesh = MakeMesh("Body", quadCount: 10, subMeshCount: 2, blendShapeCount: 4, withNormalDeltas: false);

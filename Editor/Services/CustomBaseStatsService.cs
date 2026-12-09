@@ -135,7 +135,11 @@ public static class CustomBaseStatsService
 
         foreach (var entry in packageEntries ?? Enumerable.Empty<FileManagerService.ModelFilePackageEntry>())
         {
-            if (entry?.originalBaseStats == null || entry.customBaseStats == null) continue;
+            if (entry == null) continue;
+            if (entry.originalBaseStats == null || entry.customBaseStats == null)
+            {
+                return null;
+            }
             AddTo(original, entry.originalBaseStats);
             AddTo(custom, entry.customBaseStats);
             hasAny = true;
@@ -161,16 +165,21 @@ public static class CustomBaseStatsService
         out CustomBaseStatValues originalStats,
         out CustomBaseStatValues customStats)
     {
-        originalStats = MeasureModelRenderers(
-            originalModel,
-            smrPaths,
+        var origMeshes = ResolveStrictModelMeshes(originalModel, smrPaths, "original");
+        var customMeshes = ResolveStrictModelMeshes(customModel, smrPaths, "custom");
+        if (smrPaths != null && smrPaths.Any(e => e != null) && origMeshes.Count != customMeshes.Count)
+        {
+            throw new InvalidDataException("Renderer bindings did not resolve to the same number of meshes on both models.");
+        }
+
+        originalStats = MeasureMeshList(
+            origMeshes,
             stripNonDynamicNormals: false,
             keepDynamicNormalShape: null,
             assumeReadable: false);
 
-        customStats = MeasureModelRenderers(
-            customModel,
-            smrPaths,
+        customStats = MeasureMeshList(
+            customMeshes,
             stripNonDynamicNormals: stripNonDynamicCustomNormals,
             keepDynamicNormalShape: keepDynamicNormalShape,
             assumeReadable: stripNonDynamicCustomNormals);
@@ -302,14 +311,15 @@ public static class CustomBaseStatsService
         return CustomBaseStats.FromComparison(original, custom);
     }
 
-    internal static CustomBaseStatValues MeasureModelRenderers(
+    internal static List<Mesh> ResolveStrictModelMeshes(
         GameObject modelRoot,
         IEnumerable<ModelFileSmrPathData> smrPaths,
-        bool stripNonDynamicNormals,
-        Func<string, bool> keepDynamicNormalShape,
-        bool assumeReadable)
+        string sideLabel)
     {
-        if (modelRoot == null) return new CustomBaseStatValues();
+        if (modelRoot == null)
+        {
+            throw new InvalidDataException($"The {sideLabel} base model could not be loaded.");
+        }
 
         var mappings = (smrPaths ?? Enumerable.Empty<ModelFileSmrPathData>())
             .Where(e => e != null)
@@ -322,26 +332,54 @@ public static class CustomBaseStatsService
             foreach (var entry in mappings)
             {
                 var smr = NativeMeshPayloadService.ResolveCustomRenderer(modelRoot.transform, entry);
-                if (smr == null || smr.sharedMesh == null) continue;
+                if (smr == null || smr.sharedMesh == null)
+                {
+                    throw new InvalidDataException($"Could not find renderer '{DescribeBinding(entry)}' on the {sideLabel} model.");
+                }
                 if (seenRenderers.Add(smr.GetInstanceID()))
                 {
                     meshes.Add(smr.sharedMesh);
                 }
+            }
+            return meshes;
+        }
+
+        foreach (var smr in modelRoot.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+        {
+            if (smr == null || smr.sharedMesh == null) continue;
+            if (seenRenderers.Add(smr.GetInstanceID()))
+            {
+                meshes.Add(smr.sharedMesh);
             }
         }
 
         if (meshes.Count == 0)
         {
-            foreach (var smr in modelRoot.GetComponentsInChildren<SkinnedMeshRenderer>(true))
-            {
-                if (smr == null || smr.sharedMesh == null) continue;
-                if (seenRenderers.Add(smr.GetInstanceID()))
-                {
-                    meshes.Add(smr.sharedMesh);
-                }
-            }
+            throw new InvalidDataException($"No skinned base meshes were found on the {sideLabel} model.");
         }
 
+        return meshes;
+    }
+
+    internal static string DescribeBinding(ModelFileSmrPathData entry)
+    {
+        if (entry == null) return "<unknown>";
+        if (!string.IsNullOrWhiteSpace(entry.avatarPath)) return entry.avatarPath;
+        if (!string.IsNullOrWhiteSpace(entry.fbxMeshPath)) return entry.fbxMeshPath;
+        if (!string.IsNullOrWhiteSpace(entry.meshName)) return entry.meshName;
+        if (!string.IsNullOrWhiteSpace(entry.rendererName)) return entry.rendererName;
+        return "<unnamed>";
+    }
+
+    internal static CustomBaseStatValues MeasureModelRenderers(
+        GameObject modelRoot,
+        IEnumerable<ModelFileSmrPathData> smrPaths,
+        bool stripNonDynamicNormals,
+        Func<string, bool> keepDynamicNormalShape,
+        bool assumeReadable,
+        string sideLabel = "base")
+    {
+        var meshes = ResolveStrictModelMeshes(modelRoot, smrPaths, sideLabel);
         return MeasureMeshList(meshes, stripNonDynamicNormals, keepDynamicNormalShape, assumeReadable);
     }
 
@@ -377,7 +415,11 @@ public static class CustomBaseStatsService
                 bool originallyReadable = rawMesh.isReadable;
                 if (!rawMesh.isReadable && rawMesh.blendShapeCount > 0)
                 {
-                    mesh = LoadTemporaryReadableMesh(rawMesh, ref tempReadableDir, tempReadableModels) ?? rawMesh;
+                    mesh = LoadTemporaryReadableMesh(rawMesh, ref tempReadableDir, tempReadableModels);
+                    if (mesh == null || !mesh.isReadable)
+                    {
+                        throw new InvalidDataException($"Base mesh '{rawMesh.name}' is not readable and a temporary readable copy could not be loaded.");
+                    }
                 }
 
                 long vertexBytes = VertexBytes(mesh);
