@@ -12,35 +12,23 @@ using UnityEngine.Rendering;
 
 /// <summary>
 /// Computes base-only stats comparing the default original base to a custom base version:
-/// blendshape count, polygon (triangle) count, material slot count, estimated VRChat download size
-/// contribution, and estimated loaded RAM contribution.
+/// blendshape count, triangle count, material slot count, measured compressed size of the
+/// base meshes (from temporary mesh-only LZMA AssetBundles), and loaded mesh memory.
 ///
-/// Strictly isolated from the creator's scene avatar: reads ONLY the original base model(s),
-/// the custom base model(s) (matching the exact renderer bindings transferred on apply), and any
-/// logic prefab / custom veins texture explicitly packaged with the version. Creator textures,
-/// avatar materials, clothing, and accessories are never inspected.
-///
-/// Download and RAM formulas reuse My Avatar's DownloadSize model (VertexBytes, ShapeBytes,
-/// ClipBytes, Vertices=0.33, Shapes=0.20, Clips=0.50, Shown=0.951), calibrated against real
-/// Unity 2022.3.22f1 LZMA/Uncompressed AssetBundles and Profiler.GetRuntimeMemorySizeLong.
+/// Strictly isolated from the creator's scene avatar: reads ONLY the paired base meshes
+/// resolved by the version's own renderer bindings. Creator textures, avatar materials,
+/// clothing, accessories, logic prefabs, audio, and optional effects are never included.
 /// </summary>
 public static class CustomBaseStatsService
 {
-    // My Avatar DownloadSize ratios (orbiters.myavatar/Editor/Optimization/DownloadSize.cs).
-    internal const float VertexCompression = 0.33f;
-    // Position-only blendshapes (dn=0, dt=0, e.g. MCB advanced mesh payloads and BlendShapeNormals=None FBXs):
-    // 24 of 40 bytes per moved vertex are zeros; measured within ~8.4% of Unity LZMA AssetBundles.
-    internal const float ShapePosOnlyCompression = 0.20f;
-    // Full normal+tangent blendshapes (non-zero dn/dt): all 40 bytes carry float entropy;
-    // measured 0.34-0.49 across real Unity LZMA AssetBundles.
-    internal const float ShapeWithNormalsCompression = 0.42f;
-    internal const float ClipCompression = 0.50f;
-    // VRChat displays avatar download size ~5% under the built .vrca bundle.
-    internal const float ShownScale = 0.951f;
-
     // Matches Unity's Mesh.AddBlendShapeFrame and NativeMeshPayloadService.SparseVectorEpsilon (1e-5):
     // sub-1e-5 floating-point dust from DCC exports is discarded when Unity packs sparse BlendShapeVertex data.
     private const float BlendShapeDeltaEpsilonSqr = 1e-10f;
+
+    // Test seams (null in production).
+    internal static Func<string, AssetBundleBuild[], BuildAssetBundleOptions, BuildTarget, AssetBundleManifest> BundleBuilderForTests;
+    internal static Func<float, string, bool> ProgressReporterForTests;
+    internal static Action<string> TempFolderCleanerForTests;
 
     /// <summary>
     /// Populates base-only original and custom stats on <paramref name="entry"/> during version packaging,
@@ -128,6 +116,8 @@ public static class CustomBaseStatsService
         var original = new CustomBaseStatValues();
         var custom = new CustomBaseStatValues();
         bool hasAny = false;
+        bool origHasDownload = true;
+        bool customHasDownload = true;
 
         foreach (var entry in packageEntries ?? Enumerable.Empty<FileManagerService.ModelFilePackageEntry>())
         {
@@ -136,8 +126,8 @@ public static class CustomBaseStatsService
             {
                 return null;
             }
-            AddTo(original, entry.originalBaseStats);
-            AddTo(custom, entry.customBaseStats);
+            AddTo(original, entry.originalBaseStats, ref origHasDownload);
+            AddTo(custom, entry.customBaseStats, ref customHasDownload);
             hasAny = true;
         }
 
@@ -160,6 +150,27 @@ public static class CustomBaseStatsService
         out CustomBaseStatValues originalStats,
         out CustomBaseStatValues customStats)
     {
+        MeasureModelPair(
+            originalModel,
+            customModel,
+            smrPaths,
+            stripNonDynamicCustomNormals,
+            keepDynamicNormalShape,
+            out originalStats,
+            out customStats,
+            out _);
+    }
+
+    public static void MeasureModelPair(
+        GameObject originalModel,
+        GameObject customModel,
+        IEnumerable<ModelFileSmrPathData> smrPaths,
+        bool stripNonDynamicCustomNormals,
+        Func<string, bool> keepDynamicNormalShape,
+        out CustomBaseStatValues originalStats,
+        out CustomBaseStatValues customStats,
+        out string downloadOmissionReason)
+    {
         var origMeshes = ResolveStrictModelMeshes(originalModel, smrPaths, "original");
         var customMeshes = ResolveStrictModelMeshes(customModel, smrPaths, "custom");
         if (smrPaths != null && smrPaths.Any(e => e != null) && origMeshes.Count != customMeshes.Count)
@@ -167,17 +178,76 @@ public static class CustomBaseStatsService
             throw new InvalidDataException("Renderer bindings did not resolve to the same number of meshes on both models.");
         }
 
-        originalStats = MeasureMeshList(
+        MeasureMeshPair(
             origMeshes,
-            stripNonDynamicNormals: false,
-            keepDynamicNormalShape: null,
-            assumeReadable: false);
-
-        customStats = MeasureMeshList(
             customMeshes,
-            stripNonDynamicNormals: stripNonDynamicCustomNormals,
+            stripNonDynamicCustomNormals: stripNonDynamicCustomNormals,
             keepDynamicNormalShape: keepDynamicNormalShape,
-            assumeReadable: stripNonDynamicCustomNormals);
+            assumeCustomReadable: stripNonDynamicCustomNormals,
+            out originalStats,
+            out customStats,
+            out downloadOmissionReason);
+    }
+
+    internal static void MeasureMeshPair(
+        IReadOnlyList<Mesh> originalMeshes,
+        IReadOnlyList<Mesh> customMeshes,
+        bool stripNonDynamicCustomNormals,
+        Func<string, bool> keepDynamicNormalShape,
+        bool assumeCustomReadable,
+        out CustomBaseStatValues originalStats,
+        out CustomBaseStatValues customStats,
+        out string downloadOmissionReason)
+    {
+        downloadOmissionReason = null;
+        string tempReadableDir = null;
+        var tempReadableModels = new Dictionary<string, GameObject>(StringComparer.OrdinalIgnoreCase);
+        var preparedOrig = new List<Mesh>();
+        var preparedCustom = new List<Mesh>();
+        var ownedClones = new List<Mesh>();
+
+        try
+        {
+            originalStats = MeasureCountsAndMemory(
+                originalMeshes,
+                stripNonDynamicNormals: false,
+                keepDynamicNormalShape: null,
+                assumeReadable: false,
+                ref tempReadableDir,
+                tempReadableModels,
+                preparedOrig,
+                ownedClones);
+
+            customStats = MeasureCountsAndMemory(
+                customMeshes,
+                stripNonDynamicNormals: stripNonDynamicCustomNormals,
+                keepDynamicNormalShape: keepDynamicNormalShape,
+                assumeReadable: assumeCustomReadable,
+                ref tempReadableDir,
+                tempReadableModels,
+                preparedCustom,
+                ownedClones);
+
+            if (TryMeasureMeshBundles(new IReadOnlyList<Mesh>[] { preparedOrig, preparedCustom }, out long[] bundleSizes, out string bundleError))
+            {
+                originalStats.downloadBytes = bundleSizes[0];
+                customStats.downloadBytes = bundleSizes[1];
+            }
+            else
+            {
+                originalStats.downloadBytes = null;
+                customStats.downloadBytes = null;
+                downloadOmissionReason = bundleError;
+            }
+        }
+        finally
+        {
+            for (int i = 0; i < ownedClones.Count; i++)
+            {
+                if (ownedClones[i] != null) UnityEngine.Object.DestroyImmediate(ownedClones[i]);
+            }
+            SafeDeleteTemporaryImport(tempReadableDir);
+        }
     }
 
     /// <summary>
@@ -198,6 +268,8 @@ public static class CustomBaseStatsService
         var original = new CustomBaseStatValues();
         var custom = new CustomBaseStatValues();
         bool measuredAny = false;
+        bool origHasDownload = true;
+        bool customHasDownload = true;
 
         foreach (var patch in patches)
         {
@@ -266,8 +338,8 @@ public static class CustomBaseStatsService
                     }
                 }
 
-                AddTo(original, origPart);
-                AddTo(custom, customPart);
+                AddTo(original, origPart, ref origHasDownload);
+                AddTo(custom, customPart, ref customHasDownload);
                 measuredAny = true;
             }
             finally
@@ -360,69 +432,433 @@ public static class CustomBaseStatsService
         return MeasureMeshList(meshes, stripNonDynamicNormals, keepDynamicNormalShape, assumeReadable);
     }
 
-    /// <summary>Measures a list of meshes directly (used by build, stored payload, and unit tests).</summary>
+    /// <summary>Measures a list of meshes directly (used by build, calibration, and unit tests).</summary>
     public static CustomBaseStatValues MeasureMeshList(
         IEnumerable<Mesh> meshes,
         bool stripNonDynamicNormals = false,
         Func<string, bool> keepDynamicNormalShape = null,
         bool assumeReadable = false)
     {
-        var result = new CustomBaseStatValues();
-        if (meshes == null) return result;
+        return MeasureMeshList(meshes, stripNonDynamicNormals, keepDynamicNormalShape, assumeReadable, out _);
+    }
 
-        double bundleBytes = 0d;
-        long ramBytes = 0L;
+    public static CustomBaseStatValues MeasureMeshList(
+        IEnumerable<Mesh> meshes,
+        bool stripNonDynamicNormals,
+        Func<string, bool> keepDynamicNormalShape,
+        bool assumeReadable,
+        out string downloadOmissionReason)
+    {
+        downloadOmissionReason = null;
+        var list = (meshes ?? Enumerable.Empty<Mesh>()).Where(m => m != null).ToList();
+        if (list.Count == 0)
+        {
+            return new CustomBaseStatValues { downloadBytes = 0L };
+        }
+
         string tempReadableDir = null;
         var tempReadableModels = new Dictionary<string, GameObject>(StringComparer.OrdinalIgnoreCase);
+        var preparedMeshes = new List<Mesh>();
+        var ownedClones = new List<Mesh>();
 
         try
         {
-            foreach (var rawMesh in meshes)
+            var result = MeasureCountsAndMemory(
+                list,
+                stripNonDynamicNormals,
+                keepDynamicNormalShape,
+                assumeReadable,
+                ref tempReadableDir,
+                tempReadableModels,
+                preparedMeshes,
+                ownedClones);
+
+            if (TryMeasureMeshBundles(new IReadOnlyList<Mesh>[] { preparedMeshes }, out long[] sizes, out string bundleError))
             {
-                if (rawMesh == null) continue;
-
-                // Blendshapes, polygons, and material slots are exact counts on the mesh.
-                result.blendshapes += rawMesh.blendShapeCount;
-                result.polygons += RankContributors.Triangles(rawMesh);
-                result.materials += rawMesh.subMeshCount;
-
-                // If an imported FBX mesh is non-readable (e.g. Rexouium original), load a temporary
-                // readable copy so we never mutate the creator's original FBX .meta on disk.
-                Mesh mesh = rawMesh;
-                bool originallyReadable = rawMesh.isReadable;
-                if (!rawMesh.isReadable && rawMesh.blendShapeCount > 0)
-                {
-                    mesh = LoadTemporaryReadableMesh(rawMesh, ref tempReadableDir, tempReadableModels);
-                    if (mesh == null || !mesh.isReadable)
-                    {
-                        throw new InvalidDataException($"Base mesh '{rawMesh.name}' is not readable and a temporary readable copy could not be loaded.");
-                    }
-                }
-
-                long vertexBytes = VertexBytes(mesh);
-                MeasureBlendShapes(
-                    mesh,
-                    stripNonDynamicNormals,
-                    keepDynamicNormalShape,
-                    out long shapeRawBytes,
-                    out double shapeCompressedBytes);
-
-                bundleBytes += vertexBytes * VertexCompression + shapeCompressedBytes;
-                bool runtimeReadable = assumeReadable || originallyReadable;
-                ramBytes += vertexBytes * (runtimeReadable ? 2L : 1L) + shapeRawBytes;
+                result.downloadBytes = sizes[0];
             }
+            else
+            {
+                result.downloadBytes = null;
+                downloadOmissionReason = bundleError;
+            }
+            return result;
         }
         finally
         {
-            if (!string.IsNullOrWhiteSpace(tempReadableDir))
+            for (int i = 0; i < ownedClones.Count; i++)
             {
-                FileManagerService.DeleteTemporaryImport(tempReadableDir);
+                if (ownedClones[i] != null) UnityEngine.Object.DestroyImmediate(ownedClones[i]);
+            }
+            SafeDeleteTemporaryImport(tempReadableDir);
+        }
+    }
+
+    private static CustomBaseStatValues MeasureCountsAndMemory(
+        IReadOnlyList<Mesh> meshes,
+        bool stripNonDynamicNormals,
+        Func<string, bool> keepDynamicNormalShape,
+        bool assumeReadable,
+        ref string tempReadableDir,
+        Dictionary<string, GameObject> tempReadableModels,
+        List<Mesh> preparedMeshesForBundle,
+        List<Mesh> ownedClones)
+    {
+        var result = new CustomBaseStatValues();
+        long ramBytes = 0L;
+
+        foreach (var rawMesh in meshes ?? Array.Empty<Mesh>())
+        {
+            if (rawMesh == null) continue;
+
+            // Blendshapes, triangles, and material slots are exact counts on the mesh.
+            result.blendshapes += rawMesh.blendShapeCount;
+            result.polygons += RankContributors.Triangles(rawMesh);
+            result.materials += rawMesh.subMeshCount;
+
+            // If an imported FBX mesh is non-readable (e.g. Rexouium original), load a temporary
+            // readable copy so we never mutate the creator's original FBX .meta on disk.
+            Mesh mesh = rawMesh;
+            bool originallyReadable = rawMesh.isReadable;
+            if (!rawMesh.isReadable && rawMesh.blendShapeCount > 0)
+            {
+                mesh = LoadTemporaryReadableMesh(rawMesh, ref tempReadableDir, tempReadableModels);
+                if (mesh == null || !mesh.isReadable)
+                {
+                    throw new InvalidDataException($"Base mesh '{rawMesh.name}' is not readable and a temporary readable copy could not be loaded.");
+                }
+            }
+
+            long vertexBytes = VertexBytes(mesh);
+            long shapeRawBytes = MeasureBlendShapeMemory(mesh, stripNonDynamicNormals, keepDynamicNormalShape);
+            bool runtimeReadable = assumeReadable || originallyReadable;
+            ramBytes += vertexBytes * (runtimeReadable ? 2L : 1L) + shapeRawBytes;
+
+            if (stripNonDynamicNormals && mesh.blendShapeCount > 0)
+            {
+                var strippedClone = CloneMeshWithStrippedNormals(mesh, keepDynamicNormalShape);
+                ownedClones.Add(strippedClone);
+                preparedMeshesForBundle.Add(strippedClone);
+            }
+            else
+            {
+                preparedMeshesForBundle.Add(mesh);
             }
         }
 
-        result.downloadBytes = Math.Max(0L, (long)Math.Round(bundleBytes * ShownScale));
         result.ramBytes = Math.Max(0L, ramBytes);
         return result;
+    }
+
+    private static Mesh CloneMeshWithStrippedNormals(Mesh source, Func<string, bool> keepDynamicNormalShape)
+    {
+        var clone = UnityEngine.Object.Instantiate(source);
+        clone.name = source.name;
+        int shapeCount = source.blendShapeCount;
+        int n = source.vertexCount;
+        if (shapeCount <= 0 || n <= 0 || !source.isReadable)
+        {
+            return clone;
+        }
+
+        clone.ClearBlendShapes();
+        var dv = new Vector3[n];
+        var dn = new Vector3[n];
+        var dt = new Vector3[n];
+
+        for (int shape = 0; shape < shapeCount; shape++)
+        {
+            string shapeName = source.GetBlendShapeName(shape) ?? string.Empty;
+            bool keepNormals = keepDynamicNormalShape != null && keepDynamicNormalShape(shapeName);
+            int frameCount = source.GetBlendShapeFrameCount(shape);
+            for (int frame = 0; frame < frameCount; frame++)
+            {
+                float weight = source.GetBlendShapeFrameWeight(shape, frame);
+                Array.Clear(dv, 0, n);
+                if (keepNormals)
+                {
+                    Array.Clear(dn, 0, n);
+                    Array.Clear(dt, 0, n);
+                    source.GetBlendShapeFrameVertices(shape, frame, dv, dn, dt);
+                    clone.AddBlendShapeFrame(shapeName, weight, dv, dn, dt);
+                }
+                else
+                {
+                    source.GetBlendShapeFrameVertices(shape, frame, dv, null, null);
+                    clone.AddBlendShapeFrame(shapeName, weight, dv, null, null);
+                }
+            }
+        }
+        return clone;
+    }
+
+    /// <summary>
+    /// Builds temporary mesh-only LZMA AssetBundles for each non-empty mesh group using the active
+    /// build target (without switching build target or modifying the scene), measures exact bundle
+    /// file lengths in bytes, and removes every temporary asset, meta file, and bundle folder.
+    /// </summary>
+    internal static bool TryMeasureMeshBundles(
+        IReadOnlyList<IReadOnlyList<Mesh>> groups,
+        out long[] bundleSizes,
+        out string failureReason,
+        bool showProgress = true)
+    {
+        failureReason = null;
+        int groupCount = groups?.Count ?? 0;
+        bundleSizes = new long[groupCount];
+        if (groupCount == 0)
+        {
+            return true;
+        }
+
+        bool anyMeshes = false;
+        for (int g = 0; g < groupCount; g++)
+        {
+            if (groups[g] != null && groups[g].Count > 0)
+            {
+                anyMeshes = true;
+                break;
+            }
+        }
+        if (!anyMeshes)
+        {
+            return true;
+        }
+
+        string tempRootUnityPath = MCBUtils.CombineUnityPath(MCBUtils.ASSETS_BASE_FOLDER, "generated", "statsBundleTemp");
+        string generatedUnityPath = MCBUtils.CombineUnityPath(MCBUtils.ASSETS_BASE_FOLDER, "generated");
+        string mcbRootUnityPath = MCBUtils.ToUnityPath(MCBUtils.ASSETS_BASE_FOLDER);
+        bool hadMcbRoot = Directory.Exists(Path.GetFullPath(mcbRootUnityPath));
+        bool hadGenerated = Directory.Exists(Path.GetFullPath(generatedUnityPath));
+        bool hadTempRoot = Directory.Exists(Path.GetFullPath(tempRootUnityPath));
+
+        // Deterministic staging path and deterministic per-slot GUIDs ensure identical meshes
+        // always produce byte-for-byte identical LZMA AssetBundles across publish and backfill.
+        string tempAssetDir = MCBUtils.CombineUnityPath(tempRootUnityPath, "work");
+        string bundleOutDir = Path.Combine(Path.GetTempPath(), "mcb_stats_bundle_" + Guid.NewGuid().ToString("N"));
+        var unpersistedClones = new List<Mesh>();
+        bool assetEditingStarted = false;
+
+        try
+        {
+            if (ReportBundleProgress(showProgress, 0.10f, "Preparing temporary base meshes for size measurement..."))
+            {
+                failureReason = "Compressed mesh size measurement was cancelled.";
+                return false;
+            }
+
+            if (Directory.Exists(Path.GetFullPath(tempAssetDir)))
+            {
+                SafeDeleteTemporaryImport(tempAssetDir);
+            }
+            Directory.CreateDirectory(Path.GetFullPath(tempAssetDir));
+            Directory.CreateDirectory(bundleOutDir);
+
+            var builds = new List<AssetBundleBuild>();
+            var buildGroupIndices = new List<int>();
+            var createdAssets = new List<(string unityPath, string deterministicGuid)>();
+
+            AssetDatabase.StartAssetEditing();
+            assetEditingStarted = true;
+            try
+            {
+                for (int g = 0; g < groupCount; g++)
+                {
+                    var group = groups[g];
+                    if (group == null || group.Count == 0)
+                    {
+                        bundleSizes[g] = 0L;
+                        continue;
+                    }
+
+                    var assetNames = new List<string>(group.Count);
+                    for (int m = 0; m < group.Count; m++)
+                    {
+                        var sourceMesh = group[m];
+                        if (sourceMesh == null) continue;
+
+                        var clone = UnityEngine.Object.Instantiate(sourceMesh);
+                        clone.name = string.IsNullOrEmpty(sourceMesh.name) ? $"Mesh_{g}_{m}" : sourceMesh.name;
+                        unpersistedClones.Add(clone);
+
+                        string assetPath = MCBUtils.CombineUnityPath(tempAssetDir, $"g{g}_m{m}.asset");
+                        AssetDatabase.CreateAsset(clone, assetPath);
+                        unpersistedClones.Remove(clone);
+                        assetNames.Add(assetPath);
+                        // Fixed 32-hex GUID per (group, meshIndex) so bundle CAB hashes are deterministic.
+                        createdAssets.Add((assetPath, $"00000000000040008000{(g & 0xFFFF):x4}{(m & 0xFFFFFFFF):x8}"));
+                    }
+
+                    if (assetNames.Count > 0)
+                    {
+                        builds.Add(new AssetBundleBuild
+                        {
+                            assetBundleName = $"mcb_stats_{g}.ab",
+                            assetNames = assetNames.ToArray()
+                        });
+                        buildGroupIndices.Add(g);
+                    }
+                }
+            }
+            finally
+            {
+                if (assetEditingStarted)
+                {
+                    AssetDatabase.StopAssetEditing();
+                    assetEditingStarted = false;
+                }
+            }
+
+            AssetDatabase.SaveAssets();
+
+            // Rewrite each temporary mesh's .meta GUID to its deterministic slot GUID and reimport once.
+            bool rewroteMeta = false;
+            foreach (var item in createdAssets)
+            {
+                string metaPath = Path.GetFullPath(item.unityPath) + ".meta";
+                if (!File.Exists(metaPath)) continue;
+                string metaText = File.ReadAllText(metaPath);
+                string updated = System.Text.RegularExpressions.Regex.Replace(
+                    metaText,
+                    @"(?m)^guid: [0-9a-f]{32}",
+                    "guid: " + item.deterministicGuid);
+                if (!string.Equals(updated, metaText, StringComparison.Ordinal))
+                {
+                    File.WriteAllText(metaPath, updated);
+                    rewroteMeta = true;
+                }
+            }
+            if (rewroteMeta)
+            {
+                AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
+            }
+
+            if (ReportBundleProgress(showProgress, 0.45f, "Building temporary mesh-only AssetBundles (LZMA)..."))
+            {
+                failureReason = "Compressed mesh size measurement was cancelled.";
+                return false;
+            }
+
+            if (builds.Count == 0)
+            {
+                return true;
+            }
+
+            BuildTarget target = EditorUserBuildSettings.activeBuildTarget;
+            var builder = BundleBuilderForTests ?? BuildPipeline.BuildAssetBundles;
+            var manifest = builder(bundleOutDir, builds.ToArray(), BuildAssetBundleOptions.ForceRebuildAssetBundle, target);
+            if (manifest == null)
+            {
+                failureReason = "Compressed mesh size could not be measured (Unity AssetBundle build failed).";
+                return false;
+            }
+
+            if (ReportBundleProgress(showProgress, 0.90f, "Reading measured mesh bundle sizes..."))
+            {
+                failureReason = "Compressed mesh size measurement was cancelled.";
+                return false;
+            }
+
+            for (int i = 0; i < builds.Count; i++)
+            {
+                string bundleFile = Path.Combine(bundleOutDir, builds[i].assetBundleName);
+                if (!File.Exists(bundleFile))
+                {
+                    failureReason = $"Compressed mesh size could not be measured (missing temporary bundle '{builds[i].assetBundleName}').";
+                    return false;
+                }
+                bundleSizes[buildGroupIndices[i]] = new FileInfo(bundleFile).Length;
+            }
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            failureReason = $"Compressed mesh size could not be measured: {ex.Message}";
+            MCBLogger.LogWarning($"[MCB] {failureReason}");
+            return false;
+        }
+        finally
+        {
+            if (assetEditingStarted)
+            {
+                try { AssetDatabase.StopAssetEditing(); } catch { }
+            }
+            for (int i = 0; i < unpersistedClones.Count; i++)
+            {
+                if (unpersistedClones[i] != null) UnityEngine.Object.DestroyImmediate(unpersistedClones[i]);
+            }
+            if (showProgress && ProgressReporterForTests == null)
+            {
+                try { EditorUtility.ClearProgressBar(); } catch { }
+            }
+            SafeDeleteTemporaryImport(tempAssetDir);
+            if (!hadTempRoot) TryPruneEmptyAssetFolder(tempRootUnityPath);
+            if (!hadGenerated) TryPruneEmptyAssetFolder(generatedUnityPath);
+            if (!hadMcbRoot) TryPruneEmptyAssetFolder(mcbRootUnityPath);
+            SafeDeleteFilesystemDirectory(bundleOutDir);
+        }
+    }
+
+    private static bool ReportBundleProgress(bool showProgress, float progress, string info)
+    {
+        if (!showProgress) return false;
+        if (ProgressReporterForTests != null)
+        {
+            return ProgressReporterForTests(progress, info);
+        }
+        return EditorUtility.DisplayCancelableProgressBar("Measuring Base Stats", info, progress);
+    }
+
+    internal static void SafeDeleteTemporaryImport(string unityFolderPath)
+    {
+        if (string.IsNullOrWhiteSpace(unityFolderPath)) return;
+        try
+        {
+            if (TempFolderCleanerForTests != null)
+            {
+                TempFolderCleanerForTests(unityFolderPath);
+                return;
+            }
+            FileManagerService.DeleteTemporaryImport(unityFolderPath);
+        }
+        catch (Exception ex)
+        {
+            MCBLogger.LogWarning($"[MCB] Could not clean up temporary stats folder '{unityFolderPath}': {ex.Message}");
+        }
+    }
+
+    private static void TryPruneEmptyAssetFolder(string unityFolderPath)
+    {
+        if (string.IsNullOrWhiteSpace(unityFolderPath)) return;
+        try
+        {
+            string fullPath = Path.GetFullPath(unityFolderPath);
+            if (Directory.Exists(fullPath) && !Directory.EnumerateFileSystemEntries(fullPath).Any())
+            {
+                SafeDeleteTemporaryImport(unityFolderPath);
+            }
+        }
+        catch (Exception ex)
+        {
+            MCBLogger.LogWarning($"[MCB] Could not prune empty temporary folder '{unityFolderPath}': {ex.Message}");
+        }
+    }
+
+    private static void SafeDeleteFilesystemDirectory(string fullPath)
+    {
+        if (string.IsNullOrWhiteSpace(fullPath)) return;
+        try
+        {
+            if (Directory.Exists(fullPath))
+            {
+                Directory.Delete(fullPath, recursive: true);
+            }
+        }
+        catch (Exception ex)
+        {
+            MCBLogger.LogWarning($"[MCB] Could not delete temporary bundle output '{fullPath}': {ex.Message}");
+        }
     }
 
     internal static long VertexBytes(Mesh mesh)
@@ -443,19 +879,16 @@ public static class CustomBaseStatsService
         return vertices + indices * indexStride + bindposes;
     }
 
-    internal static void MeasureBlendShapes(
+    internal static long MeasureBlendShapeMemory(
         Mesh mesh,
         bool stripNonDynamicNormals,
-        Func<string, bool> keepDynamicNormalShape,
-        out long rawBytes,
-        out double compressedBytes)
+        Func<string, bool> keepDynamicNormalShape)
     {
-        rawBytes = 0L;
-        compressedBytes = 0d;
-        if (mesh == null || mesh.blendShapeCount == 0 || !mesh.isReadable) return;
+        long rawBytes = 0L;
+        if (mesh == null || mesh.blendShapeCount == 0 || !mesh.isReadable) return 0L;
 
         int n = mesh.vertexCount;
-        if (n <= 0) return;
+        if (n <= 0) return 0L;
 
         var dv = new Vector3[n];
         var dn = new Vector3[n];
@@ -483,13 +916,11 @@ public static class CustomBaseStatsService
                 }
 
                 long moved = 0L;
-                bool anyNormalOrTangent = false;
                 if (keepNormals)
                 {
                     for (int v = 0; v < n; v++)
                     {
                         bool hasNt = dn[v].sqrMagnitude > BlendShapeDeltaEpsilonSqr || dt[v].sqrMagnitude > BlendShapeDeltaEpsilonSqr;
-                        if (hasNt) anyNormalOrTangent = true;
                         if (dv[v].sqrMagnitude > BlendShapeDeltaEpsilonSqr || hasNt) moved++;
                     }
                 }
@@ -502,101 +933,32 @@ public static class CustomBaseStatsService
                 }
 
                 // Unity BlendShapeVertex: Vector3 deltaPos + Vector3 deltaNormal + Vector3 deltaTangent + uint index = 40 B + 64 B frame header.
-                long frameRaw = moved * 40L + 64L;
-                rawBytes += frameRaw;
-                float ratio = anyNormalOrTangent ? ShapeWithNormalsCompression : ShapePosOnlyCompression;
-                compressedBytes += frameRaw * ratio;
+                rawBytes += moved * 40L + 64L;
             }
         }
+        return rawBytes;
     }
 
     private static CustomBaseStatValues MeasurePreparedPayload(NativeMeshPayloadService.PreparedPayloadAssetData prepared)
     {
-        var result = new CustomBaseStatValues();
-        if (prepared?.renderers == null) return result;
-
-        double bundleBytes = 0d;
-        long ramBytes = 0L;
-
-        foreach (var renderer in prepared.renderers)
+        if (prepared?.renderers == null) return new CustomBaseStatValues();
+        var tempMeshes = new List<Mesh>();
+        try
         {
-            var mesh = renderer?.mesh;
-            if (mesh == null) continue;
-
-            int vertexCount = mesh.vertices?.Length ?? 0;
-            int stride = 12; // position
-            if (mesh.normals != null && mesh.normals.Length == vertexCount) stride += 12;
-            if (mesh.tangents != null && mesh.tangents.Length == vertexCount) stride += 16;
-            if (mesh.colors != null && mesh.colors.Length == vertexCount) stride += 4;
-            if (mesh.uvs != null)
+            foreach (var renderer in prepared.renderers)
             {
-                for (int ch = 0; ch < mesh.uvs.Length; ch++)
-                {
-                    if (mesh.uvs[ch] != null && mesh.uvs[ch].Count == vertexCount) stride += 16;
-                }
+                if (renderer?.mesh == null) continue;
+                tempMeshes.Add(NativeMeshPayloadService.CreateMeshFromPreparedData(renderer.mesh));
             }
-            if (mesh.boneWeights != null && mesh.boneWeights.Length == vertexCount) stride += 32;
-
-            long indices = 0L;
-            int polygons = 0;
-            int subMeshes = mesh.subMeshes?.Count ?? 0;
-            for (int s = 0; s < subMeshes; s++)
-            {
-                var sub = mesh.subMeshes[s];
-                long idx = sub?.indices?.Length ?? 0;
-                indices += idx;
-                if (sub != null)
-                {
-                    if (sub.topology == MeshTopology.Triangles) polygons += (int)(idx / 3);
-                    else if (sub.topology == MeshTopology.Quads) polygons += (int)(idx / 4 * 2);
-                }
-            }
-
-            result.polygons += polygons;
-            result.materials += subMeshes;
-            result.blendshapes += mesh.blendShapes?.Count ?? 0;
-
-            int indexStride = mesh.indexFormat == IndexFormat.UInt32 ? 4 : 2;
-            long vertexBytes = (long)vertexCount * stride + indices * indexStride + (mesh.bindposes?.Length ?? 0) * 64L;
-
-            long shapeRawBytes = 0L;
-            double shapeCompressedBytes = 0d;
-            if (mesh.blendShapes != null)
-            {
-                foreach (var shape in mesh.blendShapes)
-                {
-                    if (shape?.frames == null) continue;
-                    foreach (var frame in shape.frames)
-                    {
-                        if (frame == null) continue;
-                        var movedIndices = new HashSet<int>();
-                        if (frame.vertices?.entries != null) foreach (var d in frame.vertices.entries) movedIndices.Add(d.index);
-                        bool hasNt = false;
-                        if (frame.normals?.entries != null && frame.normals.entries.Length > 0)
-                        {
-                            hasNt = true;
-                            foreach (var d in frame.normals.entries) movedIndices.Add(d.index);
-                        }
-                        if (frame.tangents?.entries != null && frame.tangents.entries.Length > 0)
-                        {
-                            hasNt = true;
-                            foreach (var d in frame.tangents.entries) movedIndices.Add(d.index);
-                        }
-                        long frameRaw = movedIndices.Count * 40L + 64L;
-                        shapeRawBytes += frameRaw;
-                        shapeCompressedBytes += frameRaw * (hasNt ? ShapeWithNormalsCompression : ShapePosOnlyCompression);
-                    }
-                }
-            }
-
-            bundleBytes += vertexBytes * VertexCompression + shapeCompressedBytes;
-            // Prepared payloads materialize as readable Mesh assets (CPU + GPU buffers).
-            ramBytes += vertexBytes * 2L + shapeRawBytes;
+            return MeasureMeshList(tempMeshes, stripNonDynamicNormals: false, keepDynamicNormalShape: null, assumeReadable: true);
         }
-
-        result.downloadBytes = Math.Max(0L, (long)Math.Round(bundleBytes * ShownScale));
-        result.ramBytes = Math.Max(0L, ramBytes);
-        return result;
+        finally
+        {
+            for (int i = 0; i < tempMeshes.Count; i++)
+            {
+                if (tempMeshes[i] != null) UnityEngine.Object.DestroyImmediate(tempMeshes[i]);
+            }
+        }
     }
 
     private static Mesh LoadTemporaryReadableMesh(
@@ -692,13 +1054,21 @@ public static class CustomBaseStatsService
         return null;
     }
 
-    private static void AddTo(CustomBaseStatValues acc, CustomBaseStatValues part)
+    private static void AddTo(CustomBaseStatValues acc, CustomBaseStatValues part, ref bool hasDownload)
     {
         if (acc == null || part == null) return;
         acc.blendshapes += part.blendshapes;
         acc.polygons += part.polygons;
         acc.materials += part.materials;
-        acc.downloadBytes += part.downloadBytes;
+        if (hasDownload && part.downloadBytes.HasValue)
+        {
+            acc.downloadBytes = (acc.downloadBytes ?? 0L) + part.downloadBytes.Value;
+        }
+        else
+        {
+            hasDownload = false;
+            acc.downloadBytes = null;
+        }
         acc.ramBytes += part.ramBytes;
     }
 
@@ -724,19 +1094,22 @@ public static class CustomBaseStatsService
             : normalized;
     }
 
-    /// <summary>Compact single-line summary for MCB's version details panel.</summary>
+    /// <summary>Compact single-line summary for MCB's version details and publish panels.</summary>
     internal static string FormatCompactSummary(CustomBaseStats stats)
     {
         if (stats?.original == null || stats.custom == null) return null;
         var d = stats.delta ?? CustomBaseStats.FromComparison(stats.original, stats.custom).delta;
+        string downloadPart = d.downloadBytes.HasValue
+            ? $"Compressed base meshes {FormatSignedMiB(d.downloadBytes.Value)}"
+            : "Compressed base meshes omitted";
         return string.Format(
             CultureInfo.InvariantCulture,
-            "Blendshapes {0:N0} -> {1:N0} ({2})  |  Polygons {3:N0} -> {4:N0} ({5})  |  Materials {6:N0} -> {7:N0} ({8})  |  Download {9}  |  RAM {10}",
+            "Blendshapes {0:N0} -> {1:N0} ({2})  |  Triangles {3:N0} -> {4:N0} ({5})  |  Material slots {6:N0} -> {7:N0} ({8})  |  {9}  |  Loaded mesh memory {10}",
             stats.original.blendshapes, stats.custom.blendshapes, FormatSignedInt(d.blendshapes),
             stats.original.polygons, stats.custom.polygons, FormatSignedInt(d.polygons),
             stats.original.materials, stats.custom.materials, FormatSignedInt(d.materials),
-            FormatSignedMb(d.downloadBytes),
-            FormatSignedMb(d.ramBytes));
+            downloadPart,
+            FormatSignedMiB(d.ramBytes));
     }
 
     private static string FormatSignedInt(int value)
@@ -745,11 +1118,11 @@ public static class CustomBaseStatsService
         return value.ToString("N0", CultureInfo.InvariantCulture);
     }
 
-    private static string FormatSignedMb(long bytes)
+    private static string FormatSignedMiB(long bytes)
     {
-        double mb = Math.Round(bytes / (1024d * 1024d), 1);
-        if (Math.Abs(mb) < 0.05) return "0.0 MB";
-        return (mb > 0 ? "+" : "") + mb.ToString("0.0", CultureInfo.InvariantCulture) + " MB";
+        double mib = Math.Round(bytes / (1024d * 1024d), 1);
+        if (Math.Abs(mib) < 0.05) return "0.0 MiB";
+        return (mib > 0 ? "+" : "") + mib.ToString("0.0", CultureInfo.InvariantCulture) + " MiB";
     }
 }
 #endif

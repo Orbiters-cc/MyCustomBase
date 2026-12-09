@@ -1,21 +1,51 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using Newtonsoft.Json;
 using NUnit.Framework;
+using UnityEditor;
 using UnityEngine;
 
 public class CustomBaseStatsTests
 {
     private readonly List<UnityEngine.Object> created = new List<UnityEngine.Object>();
+    private readonly List<string> createdAssetPaths = new List<string>();
+    private readonly List<string> createdDiskDirs = new List<string>();
 
     [TearDown]
     public void TearDown()
     {
+        CustomBaseStatsService.BundleBuilderForTests = null;
+        CustomBaseStatsService.ProgressReporterForTests = null;
+        CustomBaseStatsService.TempFolderCleanerForTests = null;
+
         for (int i = created.Count - 1; i >= 0; i--)
         {
             if (created[i] != null) UnityEngine.Object.DestroyImmediate(created[i]);
         }
         created.Clear();
+
+        for (int i = createdAssetPaths.Count - 1; i >= 0; i--)
+        {
+            if (!string.IsNullOrWhiteSpace(createdAssetPaths[i]))
+            {
+                AssetDatabase.DeleteAsset(createdAssetPaths[i]);
+            }
+        }
+        createdAssetPaths.Clear();
+
+        for (int i = createdDiskDirs.Count - 1; i >= 0; i--)
+        {
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(createdDiskDirs[i]) && Directory.Exists(createdDiskDirs[i]))
+                {
+                    Directory.Delete(createdDiskDirs[i], recursive: true);
+                }
+            }
+            catch { }
+        }
+        createdDiskDirs.Clear();
     }
 
     private Mesh MakeMesh(string name, int quadCount, int subMeshCount, int blendShapeCount, bool withNormalDeltas)
@@ -76,11 +106,13 @@ public class CustomBaseStatsTests
             }
             if (withNormalDeltas)
             {
-                // Non-zero normal/tangent deltas on all vertices (as FBX BlendShapeNormals=Calculate produces).
+                // Non-zero per-vertex normal/tangent deltas (as FBX BlendShapeNormals=Calculate produces on sculpted surfaces).
                 for (int v = 0; v < vertCount; v++)
                 {
-                    dn[v] = new Vector3(0f, 0.1f, 0f);
-                    dt[v] = new Vector3(0.1f, 0f, 0f);
+                    float a = ((v + 1) * (shape + 3) % 97) * 0.005f;
+                    float b = ((v + 7) * (shape + 5) % 89) * 0.005f;
+                    dn[v] = new Vector3(a, 0.1f + b, a - b);
+                    dt[v] = new Vector3(0.1f + a, b, -(a + b));
                 }
             }
             string shapeName = shape == 0 ? "Muscle_Chest" : "Shape_" + shape;
@@ -200,6 +232,142 @@ public class CustomBaseStatsTests
     }
 
     [Test]
+    public void MeasuredDownloadDifferentiatesConstantAndNoisyBlendshapeDeltas()
+    {
+        const int n = 6000;
+        var verts = new Vector3[n];
+        var tris = new int[n];
+        for (int i = 0; i < n; i++)
+        {
+            verts[i] = new Vector3(i % 100, i / 100, 0f);
+            tris[i] = i;
+        }
+
+        var constantMesh = new Mesh { name = "ConstantBody", vertices = verts, triangles = tris };
+        var noisyMesh = new Mesh { name = "NoisyBody", vertices = verts, triangles = tris };
+        created.Add(constantMesh);
+        created.Add(noisyMesh);
+
+        var rng = new System.Random(1881);
+        var constDv = new Vector3[n];
+        var noisyDv = new Vector3[n];
+        for (int shape = 0; shape < 4; shape++)
+        {
+            for (int v = 0; v < n; v++)
+            {
+                constDv[v] = Vector3.up;
+                noisyDv[v] = new Vector3((float)rng.NextDouble(), (float)rng.NextDouble(), (float)rng.NextDouble());
+            }
+            constantMesh.AddBlendShapeFrame("Shape" + shape, 100f, constDv, null, null);
+            noisyMesh.AddBlendShapeFrame("Shape" + shape, 100f, noisyDv, null, null);
+        }
+
+        var constStats = CustomBaseStatsService.MeasureMeshList(new[] { constantMesh });
+        var noisyStats = CustomBaseStatsService.MeasureMeshList(new[] { noisyMesh });
+
+        Assert.IsTrue(constStats.downloadBytes.HasValue);
+        Assert.IsTrue(noisyStats.downloadBytes.HasValue);
+        Assert.Greater(noisyStats.downloadBytes.Value, constStats.downloadBytes.Value * 5L,
+            $"Noisy blendshapes ({noisyStats.downloadBytes} B) must compress far worse than constant blendshapes ({constStats.downloadBytes} B).");
+    }
+
+    [Test]
+    public void PersistentSavedMeshAssetMatchesIndependentLzmaBundleAndLeavesNoTempFiles()
+    {
+        const int n = 2400;
+        var verts = new Vector3[n];
+        var tris = new int[n];
+        for (int i = 0; i < n; i++)
+        {
+            verts[i] = new Vector3(i % 60, i / 60, 0f);
+            tris[i] = i;
+        }
+
+        var mesh = new Mesh { name = "PersistentBody", vertices = verts, triangles = tris };
+        var rng = new System.Random(42);
+        var dv = new Vector3[n];
+        for (int s = 0; s < 3; s++)
+        {
+            for (int v = 0; v < n; v++)
+            {
+                dv[v] = new Vector3((float)rng.NextDouble(), (float)rng.NextDouble(), (float)rng.NextDouble());
+            }
+            mesh.AddBlendShapeFrame("Shape_" + s, 100f, dv, null, null);
+        }
+
+        string tempAssetDir = "Assets/MCB_StatsPersistentTest_" + Guid.NewGuid().ToString("N");
+        Directory.CreateDirectory(Path.GetFullPath(tempAssetDir));
+        createdAssetPaths.Add(tempAssetDir);
+        string meshAssetPath = tempAssetDir + "/PersistentBody.asset";
+        AssetDatabase.CreateAsset(mesh, meshAssetPath);
+        AssetDatabase.SaveAssets();
+
+        var persisted = AssetDatabase.LoadAssetAtPath<Mesh>(meshAssetPath);
+        Assert.NotNull(persisted);
+        Assert.IsTrue(AssetDatabase.Contains(persisted));
+
+        var measured = CustomBaseStatsService.MeasureMeshList(new[] { persisted });
+        Assert.IsTrue(measured.downloadBytes.HasValue);
+
+        // Verify no temp files or meta files remain under statsBundleTemp.
+        string statsTempFull = Path.GetFullPath(MCBUtils.CombineUnityPath(MCBUtils.ASSETS_BASE_FOLDER, "generated", "statsBundleTemp"));
+        Assert.IsFalse(Directory.Exists(statsTempFull), "Temporary statsBundleTemp directory should be cleaned up.");
+        Assert.IsFalse(File.Exists(statsTempFull + ".meta"), "Temporary statsBundleTemp .meta should be cleaned up.");
+
+        // Compare against an independent LZMA AssetBundle built directly from the saved mesh asset.
+        string independentOut = Path.Combine(Path.GetTempPath(), "mcb_independent_bundle_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(independentOut);
+        createdDiskDirs.Add(independentOut);
+        var manifest = BuildPipeline.BuildAssetBundles(
+            independentOut,
+            new[] { new AssetBundleBuild { assetBundleName = "ind.ab", assetNames = new[] { meshAssetPath } } },
+            BuildAssetBundleOptions.ForceRebuildAssetBundle,
+            EditorUserBuildSettings.activeBuildTarget);
+        Assert.NotNull(manifest);
+        long independentBytes = new FileInfo(Path.Combine(independentOut, "ind.ab")).Length;
+
+        long diff = Math.Abs(measured.downloadBytes.Value - independentBytes);
+        Assert.LessOrEqual(diff, 1024L,
+            $"Measured bundle ({measured.downloadBytes.Value} B) diverged from independent LZMA bundle ({independentBytes} B) by {diff} B.");
+    }
+
+    [Test]
+    public void CancelledOrFailedBundleBuildOmitsDownloadWhileKeepingCountsAndRam()
+    {
+        var origMesh = MakeMesh("Body", quadCount: 10, subMeshCount: 2, blendShapeCount: 4, withNormalDeltas: false);
+        var customMesh = MakeMesh("Body", quadCount: 16, subMeshCount: 3, blendShapeCount: 7, withNormalDeltas: false);
+        var origRoot = MakeModelRoot("Orig", ("Body", origMesh, null));
+        var customRoot = MakeModelRoot("Custom", ("Body", customMesh, null));
+        var smrPaths = new[] { new ModelFileSmrPathData { avatarPath = "Body", fbxMeshPath = "Body", meshName = "Body", rendererName = "Body" } };
+
+        // 1. User cancels progress bar -> downloadBytes omitted, counts & RAM intact.
+        CustomBaseStatsService.ProgressReporterForTests = (p, msg) => true;
+        CustomBaseStatsService.MeasureModelPair(origRoot, customRoot, smrPaths, false, null, out var cancelOrig, out var cancelCustom, out string cancelReason);
+        var cancelStats = CustomBaseStats.FromComparison(cancelOrig, cancelCustom);
+
+        Assert.IsFalse(cancelStats.original.downloadBytes.HasValue);
+        Assert.IsFalse(cancelStats.custom.downloadBytes.HasValue);
+        Assert.IsFalse(cancelStats.delta.downloadBytes.HasValue);
+        Assert.AreEqual(4, cancelStats.original.blendshapes);
+        Assert.AreEqual(7, cancelStats.custom.blendshapes);
+        Assert.Greater(cancelStats.custom.ramBytes, cancelStats.original.ramBytes);
+        StringAssert.Contains("cancelled", cancelReason);
+
+        // 2. Unity BuildAssetBundles returns null -> downloadBytes omitted, counts & RAM intact.
+        CustomBaseStatsService.ProgressReporterForTests = (p, msg) => false;
+        CustomBaseStatsService.BundleBuilderForTests = (outDir, builds, opts, target) => null;
+        CustomBaseStatsService.MeasureModelPair(origRoot, customRoot, smrPaths, false, null, out var failOrig, out var failCustom, out string failReason);
+        var failStats = CustomBaseStats.FromComparison(failOrig, failCustom);
+
+        Assert.IsFalse(failStats.original.downloadBytes.HasValue);
+        Assert.IsFalse(failStats.custom.downloadBytes.HasValue);
+        Assert.IsFalse(failStats.delta.downloadBytes.HasValue);
+        Assert.AreEqual(20, failStats.original.polygons);
+        Assert.AreEqual(32, failStats.custom.polygons);
+        Assert.IsNotEmpty(failReason);
+    }
+
+    [Test]
     public void ExactCountsAndSignedDeltas_PositiveAndNegative()
     {
         var origMesh = MakeMesh("Body", quadCount: 10, subMeshCount: 2, blendShapeCount: 4, withNormalDeltas: false);
@@ -227,8 +395,11 @@ public class CustomBaseStatsTests
         Assert.AreEqual(3, stats.custom.materials);
         Assert.AreEqual(1, stats.delta.materials);
 
-        Assert.Greater(stats.custom.downloadBytes, stats.original.downloadBytes);
-        Assert.AreEqual(stats.custom.downloadBytes - stats.original.downloadBytes, stats.delta.downloadBytes);
+        Assert.IsTrue(stats.original.downloadBytes.HasValue);
+        Assert.IsTrue(stats.custom.downloadBytes.HasValue);
+        Assert.IsTrue(stats.delta.downloadBytes.HasValue);
+        Assert.Greater(stats.custom.downloadBytes.Value, stats.original.downloadBytes.Value);
+        Assert.AreEqual(stats.custom.downloadBytes.Value - stats.original.downloadBytes.Value, stats.delta.downloadBytes.Value);
         Assert.Greater(stats.custom.ramBytes, stats.original.ramBytes);
         Assert.AreEqual(stats.custom.ramBytes - stats.original.ramBytes, stats.delta.ramBytes);
 
@@ -238,7 +409,8 @@ public class CustomBaseStatsTests
         Assert.AreEqual(-3, negStats.delta.blendshapes);
         Assert.AreEqual(-12, negStats.delta.polygons);
         Assert.AreEqual(-1, negStats.delta.materials);
-        Assert.Less(negStats.delta.downloadBytes, 0L);
+        Assert.IsTrue(negStats.delta.downloadBytes.HasValue);
+        Assert.Less(negStats.delta.downloadBytes.Value, 0L);
         Assert.Less(negStats.delta.ramBytes, 0L);
     }
 
@@ -331,8 +503,11 @@ public class CustomBaseStatsTests
         Assert.AreEqual(unstripped.materials, allStripped.materials);
 
         // Stripping all non-dynamic normal deltas reduces both download and RAM; keeping 1 dynamic shape lands strictly in between.
-        Assert.Less(allStripped.downloadBytes, keepMuscle.downloadBytes);
-        Assert.Less(keepMuscle.downloadBytes, unstripped.downloadBytes);
+        Assert.IsTrue(allStripped.downloadBytes.HasValue);
+        Assert.IsTrue(keepMuscle.downloadBytes.HasValue);
+        Assert.IsTrue(unstripped.downloadBytes.HasValue);
+        Assert.Less(allStripped.downloadBytes.Value, keepMuscle.downloadBytes.Value);
+        Assert.Less(keepMuscle.downloadBytes.Value, unstripped.downloadBytes.Value);
         Assert.Less(allStripped.ramBytes, keepMuscle.ramBytes);
         Assert.Less(keepMuscle.ramBytes, unstripped.ramBytes);
     }
