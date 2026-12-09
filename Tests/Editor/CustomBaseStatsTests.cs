@@ -163,6 +163,43 @@ public class CustomBaseStatsTests
     }
 
     [Test]
+    public void OptionalLogicPrefabAndVeinsTextureDoNotChangeStats()
+    {
+        var origValues = new CustomBaseStatValues { blendshapes = 10, polygons = 2000, materials = 2, downloadBytes = 500000, ramBytes = 2000000 };
+        var customValues = new CustomBaseStatValues { blendshapes = 15, polygons = 2600, materials = 2, downloadBytes = 750000, ramBytes = 3100000 };
+        var entry = new FileManagerService.ModelFilePackageEntry
+        {
+            originalBaseStats = origValues,
+            customBaseStats = customValues
+        };
+
+        var withoutExtras = CustomBaseStatsService.ComputeForBuild(new[] { entry }, null, false, null, null);
+
+        var logic = new GameObject("LogicPrefab");
+        created.Add(logic);
+        logic.AddComponent<BoxCollider>();
+        var audio = logic.AddComponent<AudioSource>();
+        var clip = AudioClip.Create("Fx", 44100, 1, 44100, false);
+        created.Add(clip);
+        audio.clip = clip;
+
+        var veins = new Texture2D(1024, 1024, TextureFormat.RGBA32, mipChain: true);
+        created.Add(veins);
+
+        var withExtras = CustomBaseStatsService.ComputeForBuild(new[] { entry }, logic, true, veins, null);
+
+        Assert.NotNull(withoutExtras);
+        Assert.NotNull(withExtras);
+        Assert.AreEqual(withoutExtras.custom.blendshapes, withExtras.custom.blendshapes);
+        Assert.AreEqual(withoutExtras.custom.polygons, withExtras.custom.polygons);
+        Assert.AreEqual(withoutExtras.custom.materials, withExtras.custom.materials);
+        Assert.AreEqual(withoutExtras.custom.downloadBytes, withExtras.custom.downloadBytes);
+        Assert.AreEqual(withoutExtras.custom.ramBytes, withExtras.custom.ramBytes);
+        Assert.AreEqual(withoutExtras.delta.downloadBytes, withExtras.delta.downloadBytes);
+        Assert.AreEqual(withoutExtras.delta.ramBytes, withExtras.delta.ramBytes);
+    }
+
+    [Test]
     public void ExactCountsAndSignedDeltas_PositiveAndNegative()
     {
         var origMesh = MakeMesh("Body", quadCount: 10, subMeshCount: 2, blendShapeCount: 4, withNormalDeltas: false);

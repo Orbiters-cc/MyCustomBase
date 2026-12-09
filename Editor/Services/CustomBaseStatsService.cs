@@ -42,10 +42,6 @@ public static class CustomBaseStatsService
     // sub-1e-5 floating-point dust from DCC exports is discarded when Unity packs sparse BlendShapeVertex data.
     private const float BlendShapeDeltaEpsilonSqr = 1e-10f;
 
-    private const long PerComponentDownload = 300L;
-    private const long RawComponentRam = 1024L;
-    private const long RawClipHeader = 256L;
-
     /// <summary>
     /// Populates base-only original and custom stats on <paramref name="entry"/> during version packaging,
     /// while any temporary external FBX import is still loaded.
@@ -147,7 +143,6 @@ public static class CustomBaseStatsService
 
         if (!hasAny) return null;
 
-        AddVersionExtras(custom, logicPrefab, includeCustomVeins, customVeinsTexture, additionalAnimationAssetPaths);
         return CustomBaseStats.FromComparison(original, custom);
     }
 
@@ -290,24 +285,6 @@ public static class CustomBaseStatsService
             throw new InvalidOperationException("No measurable base meshes were found for this version.");
         }
 
-        string versionFolder = MCBUtils.GetVersionDataPath(version);
-        GameObject logicPrefab = null;
-        if (!string.IsNullOrWhiteSpace(versionFolder))
-        {
-            string logicPath = MCBUtils.CombineUnityPath(versionFolder, "mcb logic.prefab");
-            logicPrefab = AssetDatabase.LoadAssetAtPath<GameObject>(logicPath);
-        }
-        bool hasVeins = ExtraCustomizationUtils.HasFlag(version.extraCustomization, "customVeins");
-        Texture2D veinsTex = null;
-        if (hasVeins)
-        {
-            string veinsPath = MCBUtils.GetVersionVeinsTexturePath(version);
-            if (!string.IsNullOrWhiteSpace(veinsPath))
-            {
-                veinsTex = AssetDatabase.LoadAssetAtPath<Texture2D>(veinsPath);
-            }
-        }
-        AddVersionExtras(custom, logicPrefab, hasVeins, veinsTex, null);
         return CustomBaseStats.FromComparison(original, custom);
     }
 
@@ -620,136 +597,6 @@ public static class CustomBaseStatsService
         result.downloadBytes = Math.Max(0L, (long)Math.Round(bundleBytes * ShownScale));
         result.ramBytes = Math.Max(0L, ramBytes);
         return result;
-    }
-
-    private static void AddVersionExtras(
-        CustomBaseStatValues target,
-        GameObject logicPrefab,
-        bool includeCustomVeins,
-        Texture2D customVeinsTexture,
-        IEnumerable<string> additionalAnimationAssetPaths)
-    {
-        if (target == null) return;
-
-        double extraBundle = 0d;
-        long extraRam = 0L;
-        var seenClips = new HashSet<AnimationClip>();
-
-        if (logicPrefab != null)
-        {
-            int components = logicPrefab.GetComponentsInChildren<Component>(true).Length;
-            extraBundle += components * PerComponentDownload;
-            extraRam += components * RawComponentRam;
-
-            foreach (var animator in logicPrefab.GetComponentsInChildren<Animator>(true))
-            {
-                if (animator?.runtimeAnimatorController == null) continue;
-                foreach (var clip in animator.runtimeAnimatorController.animationClips)
-                {
-                    if (clip != null && seenClips.Add(clip))
-                    {
-                        long raw = ClipBytes(clip);
-                        extraBundle += raw * ClipCompression;
-                        extraRam += raw;
-                    }
-                }
-            }
-
-            // Collect animation clips referenced by VRCFury or other serialized logic components on the prefab.
-            string prefabPath = AssetDatabase.GetAssetPath(logicPrefab);
-            if (!string.IsNullOrEmpty(prefabPath))
-            {
-                foreach (string dep in AssetDatabase.GetDependencies(prefabPath, true))
-                {
-                    var clip = AssetDatabase.LoadAssetAtPath<AnimationClip>(dep);
-                    if (clip != null && seenClips.Add(clip))
-                    {
-                        long raw = ClipBytes(clip);
-                        extraBundle += raw * ClipCompression;
-                        extraRam += raw;
-                    }
-                }
-            }
-
-            var seenAudio = new HashSet<AudioClip>();
-            foreach (var source in logicPrefab.GetComponentsInChildren<AudioSource>(true))
-            {
-                if (source?.clip == null || !seenAudio.Add(source.clip)) continue;
-                long soundBytes = SoundBytes(source.clip);
-                extraBundle += soundBytes;
-                extraRam += soundBytes;
-            }
-        }
-
-        foreach (string animPath in additionalAnimationAssetPaths ?? Enumerable.Empty<string>())
-        {
-            if (string.IsNullOrWhiteSpace(animPath)) continue;
-            var clip = AssetDatabase.LoadAssetAtPath<AnimationClip>(animPath);
-            if (clip != null && seenClips.Add(clip))
-            {
-                long raw = ClipBytes(clip);
-                extraBundle += raw * ClipCompression;
-                extraRam += raw;
-            }
-        }
-
-        if (includeCustomVeins && customVeinsTexture != null)
-        {
-            EstimateTexture(customVeinsTexture, out long texBundle, out long texRam);
-            extraBundle += texBundle;
-            extraRam += texRam;
-        }
-
-        target.downloadBytes += Math.Max(0L, (long)Math.Round(extraBundle * ShownScale));
-        target.ramBytes += Math.Max(0L, extraRam);
-    }
-
-    // Matches My Avatar DownloadSize.ClipBytes.
-    private static long ClipBytes(AnimationClip clip)
-    {
-        if (clip == null) return 0L;
-        long bytes = RawClipHeader;
-        foreach (var binding in AnimationUtility.GetCurveBindings(clip))
-        {
-            var curve = AnimationUtility.GetEditorCurve(clip, binding);
-            bytes += 48L + (curve != null ? curve.length * 16L : 0L);
-        }
-        foreach (var binding in AnimationUtility.GetObjectReferenceCurveBindings(clip))
-        {
-            var keys = AnimationUtility.GetObjectReferenceCurve(clip, binding);
-            bytes += 48L + (keys != null ? keys.Length * 8L : 0L);
-        }
-        return bytes;
-    }
-
-    private static long SoundBytes(AudioClip clip)
-    {
-        if (clip == null) return 0L;
-        var importer = AssetImporter.GetAtPath(AssetDatabase.GetAssetPath(clip)) as AudioImporter;
-        float seconds = clip.length;
-        if (importer == null) return (long)(seconds * 16000f);
-        var settings = importer.defaultSampleSettings;
-        if (settings.compressionFormat == AudioCompressionFormat.PCM)
-            return (long)(seconds * clip.frequency * clip.channels * 2f);
-        if (settings.compressionFormat == AudioCompressionFormat.ADPCM)
-            return (long)(seconds * clip.frequency * clip.channels / 2f);
-        return (long)(seconds * clip.channels * (64000f + 256000f * settings.quality) / 8f);
-    }
-
-    // Estimates a single explicitly-shipped texture (e.g. optional custom veins normal map) using BC5/DXT5 block sizing.
-    private static void EstimateTexture(Texture2D texture, out long bundleBytes, out long ramBytes)
-    {
-        bundleBytes = 0L;
-        ramBytes = 0L;
-        if (texture == null) return;
-        int w = Math.Max(1, texture.width);
-        int h = Math.Max(1, texture.height);
-        bool mips = texture.mipmapCount > 1;
-        // Normal maps (BC5/DXT5) use 1 byte per pixel; mip chain adds ~1/3.
-        double raw = (double)w * h * (mips ? (4.0 / 3.0) : 1.0);
-        ramBytes = (long)Math.Round(raw);
-        // Conservative BC5 LZMA ratio matching My Avatar's mid-entropy normal map estimate (~0.35x).
-        bundleBytes = (long)Math.Round(raw * 0.35);
     }
 
     private static Mesh LoadTemporaryReadableMesh(
