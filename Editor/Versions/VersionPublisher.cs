@@ -26,7 +26,7 @@ using UnityEngine;
 /// corrected build): the server keeps the version and its number, swaps its files and settings and raises its revision,
 /// which MCB compares with the revision an avatar installed (VersionRevisions). Only the latest version can be replaced,
 /// and only by the creator's explicit choice. Publishing never rebuilds or
-/// repackages from live project state — if the artifact is not intact, the user is
+/// repackages from live project state â€” if the artifact is not intact, the user is
 /// told to rebuild explicitly.
 /// </summary>
 public static class VersionPublisher
@@ -35,7 +35,7 @@ public static class VersionPublisher
 
     private sealed class Progress
     {
-        public string message = "Checking built version files�";
+        public string message = "Checking built version files…";
         public float value;
     }
 
@@ -181,7 +181,7 @@ public static class VersionPublisher
                 validation.Describe() + "\n\nThe stored build is intact. Publish it as built, or cancel to rebuild with your current source files.", "Publish as built", "Cancel"))
                 throw new OperationCanceledException();
 
-            progress.message = "Checking completed source uploads�";
+            progress.message = "Checking completed source uploads…";
             var remote = await network.FetchVersionsAsync(OriginalBaseSupportService.Url(shown.assetId, "/versions") + "?allSourceVersions=1", editor.authToken);
             if (!remote.success) throw new IOException(remote.error);
             var existing = remote.response.versions.FirstOrDefault(v => v.version == shown.version);
@@ -216,7 +216,7 @@ public static class VersionPublisher
                 var part = parts[i];
                 if (completed.Contains(part.Metadata.sourceVersionKey)) continue;
                 string label = part.Metadata.originalBaseVersions?.FirstOrDefault()?.label ?? shown.version;
-                string prefix = (i + 1) + "/" + parts.Length + " � " + label;
+                string prefix = (i + 1) + "/" + parts.Length + " · " + label;
                 progress.message = "Preparing " + prefix;
                 string zip = null;
                 try
@@ -230,6 +230,7 @@ public static class VersionPublisher
                         ? OriginalBaseSupportService.Url(shown.assetId, "/versions/" + Uri.EscapeDataString(shown.version) + "/source-support")
                         : MCBUtils.getApiUrl() + MCBUtils.NEW_VERSION_ENDPOINT;
                     var metadata = created ? JObject.FromObject(new { originalBaseVersions = part.Metadata.originalBaseVersions }, ServerJson) : JObject.FromObject(part.Metadata, ServerJson);
+                    metadata.Remove("statsUnavailableReason");
                     if (!created && replacing) metadata["replace"] = true;
                     progress.message = "Uploading " + prefix + " (" + DiskUtils.FormatBytes(bytes) + ")";
                     var response = await network.SubmitNewVersionStreamingAsync(url, editor.authToken, zip,

@@ -31,75 +31,219 @@ public static class CustomBaseStatsService
     internal static Action<string> TempFolderCleanerForTests;
 
     /// <summary>
-    /// Populates base-only original and custom stats on <paramref name="entry"/> during version packaging,
-    /// while any temporary external FBX import is still loaded.
+    /// Computes base-only stats for a freshly built version in <paramref name="stagingFolderUnityPath"/>
+    /// and attaches <see cref="CustomBaseVersion.stats"/> or <see cref="CustomBaseVersion.statsUnavailableReason"/>.
+    /// Never throws: measurement or cleanup failures omit stats while allowing build and publish to succeed.
     /// </summary>
-    internal static void PopulateEntryStats(
-        FileManagerService.ModelFilePackageEntry entry,
-        GameObject customModelOverride,
-        bool includeDynamicNormalsBody,
-        bool includeDynamicNormalsFlexing,
-        IReadOnlyList<MeshBlendshapeSelection> dynamicNormalSelections)
+    internal static void PopulateBuiltVersionStatsSafe(
+        string stagingFolderUnityPath,
+        CustomBaseVersion metadata,
+        IList<FileManagerService.ModelFilePackageEntry> packageEntries)
     {
-        if (entry == null) return;
+        if (metadata == null) return;
+        metadata.stats = null;
+        metadata.statsUnavailableReason = null;
 
-        string sourceUnityPath = !string.IsNullOrWhiteSpace(entry.localTargetPath)
-            ? MCBUtils.ToUnityPath(entry.localTargetPath)
-            : StripOriginalBaseSuffix(entry.sourceFbxPath);
-        if (string.IsNullOrWhiteSpace(sourceUnityPath)) return;
-
-        string origTempFolder = null;
-        string customTempPath = null;
         try
         {
-            var originalModel = FileManagerService.LoadOriginalModel(sourceUnityPath, out origTempFolder);
-            if (originalModel == null) return;
-
-            GameObject customModel = customModelOverride != null ? customModelOverride : entry.customFbx;
-            if (customModel == null && !string.IsNullOrWhiteSpace(entry.externalCustomFbxPath) && File.Exists(entry.externalCustomFbxPath))
+            var stats = ComputeForBuiltVersion(stagingFolderUnityPath, metadata, packageEntries, out string downloadOmissionReason);
+            metadata.stats = stats;
+            if (stats == null)
             {
-                customModel = NativeMeshPayloadService.ImportExternalFbxForPayload(entry.externalCustomFbxPath, out customTempPath);
+                metadata.statsUnavailableReason = "Base stats could not be measured for this build.";
             }
-
-            // Avatar-only entry with no mesh replacement: original and custom meshes are identical (0 mesh delta).
-            if (customModel == null)
+            else if (!string.IsNullOrWhiteSpace(downloadOmissionReason))
             {
-                var origOnly = MeasureModelRenderers(originalModel, entry.smrPaths, stripNonDynamicNormals: false, keepDynamicNormalShape: null, assumeReadable: false);
-                entry.originalBaseStats = origOnly;
-                entry.customBaseStats = CloneValues(origOnly);
-                return;
+                metadata.statsUnavailableReason = downloadOmissionReason;
             }
-
-            var keptDynamic = BuildDynamicNormalPredicate(
-                entry.useAdvancedMeshReplacement,
-                includeDynamicNormalsBody,
-                includeDynamicNormalsFlexing,
-                dynamicNormalSelections);
-
-            MeasureModelPair(
-                originalModel,
-                customModel,
-                entry.smrPaths,
-                stripNonDynamicCustomNormals: entry.useAdvancedMeshReplacement,
-                keepDynamicNormalShape: keptDynamic,
-                out var origStats,
-                out var customStats);
-
-            entry.originalBaseStats = origStats;
-            entry.customBaseStats = customStats;
         }
         catch (Exception ex)
         {
-            MCBLogger.LogWarning($"[MCB] Could not compute custom base stats for '{sourceUnityPath}': {ex.Message}");
+            metadata.stats = null;
+            metadata.statsUnavailableReason = ex.Message;
+            MCBLogger.LogWarning($"[MCB] Could not compute custom base stats for build v{metadata.version}: {ex.Message}");
         }
-        finally
+    }
+
+    /// <summary>
+    /// Computes base-only stats for a built staging folder through the same patch measurement path used by backfill.
+    /// </summary>
+    internal static CustomBaseStats ComputeForBuiltVersion(
+        string stagingFolderUnityPath,
+        CustomBaseVersion metadata,
+        IList<FileManagerService.ModelFilePackageEntry> packageEntries,
+        out string downloadOmissionReason)
+    {
+        var patches = BuildPatchesForStaging(stagingFolderUnityPath, metadata, packageEntries);
+        return MeasurePatches(patches, metadata?.sourceVersionKey, out downloadOmissionReason);
+    }
+
+    /// <summary>
+    /// Builds the exact list of delivered mesh patches in <paramref name="stagingFolderUnityPath"/>,
+    /// mirroring <see cref="VersionActions.ResolveModelPatches"/> so publish and backfill measure identical inputs.
+    /// </summary>
+    internal static List<VersionActions.VersionModelPatch> BuildPatchesForStaging(
+        string stagingFolderUnityPath,
+        CustomBaseVersion metadata,
+        IList<FileManagerService.ModelFilePackageEntry> packageEntries)
+    {
+        var result = new List<VersionActions.VersionModelPatch>();
+        if (string.IsNullOrWhiteSpace(stagingFolderUnityPath) || metadata == null)
         {
-            if (!string.IsNullOrWhiteSpace(customTempPath))
-            {
-                NativeMeshPayloadService.DeleteTemporaryImportedFbx(customTempPath);
-            }
-            FileManagerService.DeleteTemporaryImport(origTempFolder);
+            return result;
         }
+
+        var entries = (packageEntries ?? Array.Empty<FileManagerService.ModelFilePackageEntry>())
+            .Where(e => e != null)
+            .ToList();
+        var sources = (metadata.sourceFiles ?? Array.Empty<ModelFileData>())
+            .Where(s => s != null)
+            .ToList();
+
+        foreach (var patchFile in metadata.versionFiles ?? Array.Empty<ModelFileData>())
+        {
+            if (patchFile == null || !string.Equals(patchFile.role, "PATCH", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            bool advanced = NativeMeshPayloadService.IsAdvancedMeshPatchTransform(patchFile.transform);
+            if (!advanced && !ModelFileTransforms.IsFbxReplacementTransform(patchFile.transform))
+            {
+                // Skip non-mesh patches (such as DirectAsset avatar-only entries) to match ResolveModelPatches.
+                continue;
+            }
+
+            bool isPlain = NativeMeshPayloadService.IsPlainPayloadTransform(patchFile.transform);
+            string patchSourcePath = ReadMetadataString(patchFile.metadata, "sourcePath");
+            string patchSourceHash = ReadMetadataString(patchFile.metadata, "sourceHash");
+
+            ModelFileData sourceFile = ResolveSourceFileForBuiltPatch(sources, patchFile, patchSourcePath, patchSourceHash);
+            var matchedEntry = ResolvePackageEntryForBuiltPatch(entries, sourceFile, patchSourcePath, patchSourceHash, patchFile);
+
+            string targetFbxPath = matchedEntry != null && !string.IsNullOrWhiteSpace(matchedEntry.localTargetPath)
+                ? MCBUtils.ToUnityPath(matchedEntry.localTargetPath)
+                : StripOriginalBaseSuffix(matchedEntry?.sourceFbxPath ?? sourceFile?.path ?? patchSourcePath);
+            string originalFbxPath = isPlain
+                ? null
+                : (matchedEntry != null && !string.IsNullOrWhiteSpace(matchedEntry.sourceFbxPath)
+                    ? matchedEntry.sourceFbxPath
+                    : ResolveExistingOriginalFilePath(targetFbxPath));
+            string binFileName = string.IsNullOrWhiteSpace(patchFile.path) ? null : Path.GetFileName(patchFile.path);
+            string binPath = string.IsNullOrWhiteSpace(binFileName)
+                ? null
+                : MCBUtils.CombineUnityPath(stagingFolderUnityPath, binFileName);
+
+            result.Add(new VersionActions.VersionModelPatch
+            {
+                Patch = patchFile,
+                Source = sourceFile,
+                AdvancedMesh = advanced,
+                Hdiff = ModelFileTransforms.IsHdiffFbxReplacementTransform(patchFile.transform),
+                TargetFbxPath = targetFbxPath,
+                BinPath = binPath,
+                OriginalFbxPath = originalFbxPath
+            });
+        }
+
+        return result;
+    }
+
+    private static string ReadMetadataString(Dictionary<string, object> metadata, string key)
+    {
+        if (metadata != null && metadata.TryGetValue(key, out object value))
+        {
+            return value?.ToString();
+        }
+        return null;
+    }
+
+    private static ModelFileData ResolveSourceFileForBuiltPatch(
+        List<ModelFileData> sources,
+        ModelFileData patchFile,
+        string sourcePath,
+        string sourceHash)
+    {
+        if (patchFile?.sourceModelFileId.HasValue == true && patchFile.sourceModelFileId.Value > 0)
+        {
+            var byId = sources.FirstOrDefault(s => s.id == patchFile.sourceModelFileId.Value);
+            if (byId != null) return byId;
+        }
+        if (!string.IsNullOrWhiteSpace(sourcePath) && !string.IsNullOrWhiteSpace(sourceHash))
+        {
+            string normPath = MCBUtils.ToUnityPath(sourcePath);
+            var exact = sources.FirstOrDefault(s =>
+                string.Equals(MCBUtils.ToUnityPath(s.path), normPath, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(s.hash, sourceHash, StringComparison.OrdinalIgnoreCase));
+            if (exact != null) return exact;
+        }
+        if (!string.IsNullOrWhiteSpace(sourcePath))
+        {
+            string normPath = MCBUtils.ToUnityPath(sourcePath);
+            var byPath = sources.FirstOrDefault(s =>
+                string.Equals(MCBUtils.ToUnityPath(s.path), normPath, StringComparison.OrdinalIgnoreCase));
+            if (byPath != null) return byPath;
+        }
+        if (!string.IsNullOrWhiteSpace(sourceHash))
+        {
+            var byHash = sources.FirstOrDefault(s =>
+                string.Equals(s.hash, sourceHash, StringComparison.OrdinalIgnoreCase));
+            if (byHash != null) return byHash;
+        }
+        return sources.Count == 1 ? sources[0] : null;
+    }
+
+    private static FileManagerService.ModelFilePackageEntry ResolvePackageEntryForBuiltPatch(
+        List<FileManagerService.ModelFilePackageEntry> entries,
+        ModelFileData sourceFile,
+        string sourcePath,
+        string sourceHash,
+        ModelFileData patchFile)
+    {
+        string patchName = string.IsNullOrWhiteSpace(patchFile?.path) ? null : Path.GetFileName(patchFile.path);
+        if (!string.IsNullOrWhiteSpace(patchName))
+        {
+            var byPart = entries.FirstOrDefault(e =>
+                string.Equals(Path.GetFileName(e.binUnityPath), patchName, StringComparison.OrdinalIgnoreCase) ||
+                (e.payloadParts != null && e.payloadParts.Any(p =>
+                    p?.variants != null && p.variants.Any(v =>
+                        string.Equals(Path.GetFileName(v?.path), patchName, StringComparison.OrdinalIgnoreCase)))));
+            if (byPart != null) return byPart;
+        }
+
+        string wantHash = !string.IsNullOrWhiteSpace(sourceFile?.hash) ? sourceFile.hash : sourceHash;
+        string wantPath = MCBUtils.ToUnityPath(!string.IsNullOrWhiteSpace(sourceFile?.path) ? sourceFile.path : sourcePath);
+
+        if (!string.IsNullOrWhiteSpace(wantPath) && !string.IsNullOrWhiteSpace(wantHash))
+        {
+            var exact = entries.FirstOrDefault(e =>
+                string.Equals(e.sourceHash, wantHash, StringComparison.OrdinalIgnoreCase) &&
+                (string.Equals(MCBUtils.ToUnityPath(e.localTargetPath), wantPath, StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(StripOriginalBaseSuffix(e.sourceFbxPath), wantPath, StringComparison.OrdinalIgnoreCase)));
+            if (exact != null) return exact;
+        }
+        if (!string.IsNullOrWhiteSpace(wantHash))
+        {
+            var byHash = entries.FirstOrDefault(e => string.Equals(e.sourceHash, wantHash, StringComparison.OrdinalIgnoreCase));
+            if (byHash != null) return byHash;
+        }
+        if (!string.IsNullOrWhiteSpace(wantPath))
+        {
+            var byPath = entries.FirstOrDefault(e =>
+                string.Equals(MCBUtils.ToUnityPath(e.localTargetPath), wantPath, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(StripOriginalBaseSuffix(e.sourceFbxPath), wantPath, StringComparison.OrdinalIgnoreCase));
+            if (byPath != null) return byPath;
+        }
+        return entries.Count == 1 ? entries[0] : null;
+    }
+
+    private static string ResolveExistingOriginalFilePath(string targetFbxPath)
+    {
+        if (string.IsNullOrWhiteSpace(targetFbxPath)) return null;
+        string fullTarget = Path.GetFullPath(targetFbxPath);
+        string backup = FileManagerService.GetOriginalBasePath(fullTarget);
+        if (File.Exists(backup)) return backup;
+        return File.Exists(fullTarget) ? fullTarget : null;
     }
 
     /// <summary>
@@ -199,6 +343,29 @@ public static class CustomBaseStatsService
         out CustomBaseStatValues customStats,
         out string downloadOmissionReason)
     {
+        var customReadableFlags = new bool[customMeshes?.Count ?? 0];
+        for (int i = 0; i < customReadableFlags.Length; i++) customReadableFlags[i] = assumeCustomReadable;
+        MeasureMeshPairWithFlags(
+            originalMeshes,
+            customMeshes,
+            stripNonDynamicCustomNormals,
+            keepDynamicNormalShape,
+            customReadableFlags,
+            out originalStats,
+            out customStats,
+            out downloadOmissionReason);
+    }
+
+    internal static void MeasureMeshPairWithFlags(
+        IReadOnlyList<Mesh> originalMeshes,
+        IReadOnlyList<Mesh> customMeshes,
+        bool stripNonDynamicCustomNormals,
+        Func<string, bool> keepDynamicNormalShape,
+        IReadOnlyList<bool> customAssumeReadablePerMesh,
+        out CustomBaseStatValues originalStats,
+        out CustomBaseStatValues customStats,
+        out string downloadOmissionReason)
+    {
         downloadOmissionReason = null;
         string tempReadableDir = null;
         var tempReadableModels = new Dictionary<string, GameObject>(StringComparer.OrdinalIgnoreCase);
@@ -212,7 +379,8 @@ public static class CustomBaseStatsService
                 originalMeshes,
                 stripNonDynamicNormals: false,
                 keepDynamicNormalShape: null,
-                assumeReadable: false,
+                assumeReadablePerMesh: null,
+                defaultAssumeReadable: false,
                 ref tempReadableDir,
                 tempReadableModels,
                 preparedOrig,
@@ -222,7 +390,8 @@ public static class CustomBaseStatsService
                 customMeshes,
                 stripNonDynamicNormals: stripNonDynamicCustomNormals,
                 keepDynamicNormalShape: keepDynamicNormalShape,
-                assumeReadable: assumeCustomReadable,
+                assumeReadablePerMesh: customAssumeReadablePerMesh,
+                defaultAssumeReadable: false,
                 ref tempReadableDir,
                 tempReadableModels,
                 preparedCustom,
@@ -253,8 +422,17 @@ public static class CustomBaseStatsService
     /// <summary>
     /// Computes base-only stats for an already-published downloaded version so creators can backfill
     /// stats onto existing versions without re-uploading a package.
+    /// Uses the exact same <see cref="MeasurePatches"/> path as version builds.
     /// </summary>
     public static CustomBaseStats ComputeForStoredVersion(VersionActions actions, CustomBaseVersion version)
+    {
+        return ComputeForStoredVersion(actions, version, out _);
+    }
+
+    public static CustomBaseStats ComputeForStoredVersion(
+        VersionActions actions,
+        CustomBaseVersion version,
+        out string downloadOmissionReason)
     {
         if (actions == null) throw new ArgumentNullException(nameof(actions));
         if (version == null) throw new ArgumentNullException(nameof(version));
@@ -265,102 +443,277 @@ public static class CustomBaseStatsService
             throw new InvalidOperationException("This version does not contain mesh patches to measure.");
         }
 
-        var original = new CustomBaseStatValues();
-        var custom = new CustomBaseStatValues();
-        bool measuredAny = false;
-        bool origHasDownload = true;
-        bool customHasDownload = true;
+        return MeasurePatches(patches, version.sourceVersionKey, out downloadOmissionReason);
+    }
 
-        foreach (var patch in patches)
+    /// <summary>
+    /// Single unified measurement function shared by both version publish and backfill.
+    /// Pairs each delivered base renderer 1-to-1 with its verified original renderer (never double-counting
+    /// split renderer patches and never falling back to unmatched renderers), materializes generated payload
+    /// meshes identically to apply, and measures counts, loaded mesh memory, and compressed LZMA bundle sizes.
+    /// </summary>
+    internal static CustomBaseStats MeasurePatches(
+        IReadOnlyList<VersionActions.VersionModelPatch> patches,
+        string sourceVersionKey,
+        out string downloadOmissionReason)
+    {
+        downloadOmissionReason = null;
+        if (patches == null || patches.Count == 0)
         {
-            if (patch == null) continue;
-            string origPath = !string.IsNullOrWhiteSpace(patch.TargetFbxPath)
-                ? MCBUtils.ToUnityPath(patch.TargetFbxPath)
-                : StripOriginalBaseSuffix(patch.OriginalFbxPath);
-            if (string.IsNullOrWhiteSpace(origPath)) continue;
+            throw new InvalidOperationException("This version does not contain mesh patches to measure.");
+        }
 
-            string origTemp = null;
-            string decodedTemp = null;
-            try
+        var loadedOrigModels = new Dictionary<string, GameObject>(StringComparer.OrdinalIgnoreCase);
+        var origTempFolders = new List<string>();
+        var decodedTempFbxPaths = new List<string>();
+        var tempDiskFiles = new List<string>();
+        var tempGeneratedMeshes = new List<Mesh>();
+
+        var originalMeshes = new List<Mesh>();
+        var customMeshes = new List<Mesh>();
+        var customAssumeReadable = new List<bool>();
+        var claimedOriginalRenderers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        try
+        {
+            foreach (var patch in patches)
             {
-                var origModel = FileManagerService.LoadOriginalModel(origPath, out origTemp);
-                if (origModel == null)
+                if (patch?.Patch == null)
                 {
-                    throw new FileNotFoundException($"Original base model '{origPath}' could not be loaded.");
+                    throw new InvalidDataException("Version contains an invalid mesh patch entry.");
                 }
 
-                var smrPaths = version.sourceFiles?
-                    .FirstOrDefault(s => s != null && string.Equals(MCBUtils.ToUnityPath(s.path), origPath, StringComparison.OrdinalIgnoreCase))
-                    ?.smrPaths;
+                string origUnityPath = !string.IsNullOrWhiteSpace(patch.TargetFbxPath)
+                    ? MCBUtils.ToUnityPath(patch.TargetFbxPath)
+                    : StripOriginalBaseSuffix(patch.OriginalFbxPath);
+                if (string.IsNullOrWhiteSpace(origUnityPath))
+                {
+                    throw new FileNotFoundException($"Original base model path is missing for patch '{patch.Patch.path}'.");
+                }
 
-                var origPart = MeasureModelRenderers(origModel, smrPaths, stripNonDynamicNormals: false, keepDynamicNormalShape: null, assumeReadable: false);
-                CustomBaseStatValues customPart;
+                bool isPlain = NativeMeshPayloadService.IsPlainPayloadTransform(patch.Patch.transform);
+                string verifiedKeyPath = VerifyOriginalFileForPatch(patch, origUnityPath, isPlain);
+
+                if (!loadedOrigModels.TryGetValue(origUnityPath, out var origModel))
+                {
+                    origModel = FileManagerService.LoadOriginalModel(origUnityPath, out string origTemp);
+                    if (!string.IsNullOrWhiteSpace(origTemp)) origTempFolders.Add(origTemp);
+                    if (origModel == null)
+                    {
+                        throw new FileNotFoundException($"Original base model '{origUnityPath}' could not be loaded.");
+                    }
+                    loadedOrigModels[origUnityPath] = origModel;
+                }
+
+                if (string.IsNullOrWhiteSpace(patch.BinPath) || !File.Exists(Path.GetFullPath(patch.BinPath)))
+                {
+                    throw new FileNotFoundException($"Patch file '{patch.Patch.path}' is not downloaded. Download the version first, then try again.");
+                }
 
                 if (patch.AdvancedMesh)
                 {
-                    var cached = NativeMeshPayloadService.FindCachedPayload(version, patch.Patch);
-                    if (cached != null)
+                    string keyPath = isPlain ? null : verifiedKeyPath;
+                    var prepared = NativeMeshPayloadService.ReadPayloadForPreview(patch.Patch, patch.BinPath, keyPath);
+                    if (prepared?.renderers == null || prepared.renderers.Count == 0)
                     {
-                        var meshes = (cached.renderers ?? new List<NativeMeshPayloadRenderer>())
-                            .Where(r => r?.mesh != null)
-                            .Select(r => r.mesh)
-                            .ToList();
-                        customPart = MeasureMeshList(meshes, stripNonDynamicNormals: false, keepDynamicNormalShape: null, assumeReadable: true);
+                        throw new InvalidDataException($"Advanced mesh payload '{patch.Patch.path}' contains no renderers.");
                     }
-                    else
+                    if (!isPlain &&
+                        !string.IsNullOrWhiteSpace(prepared.sourceFbxHash) &&
+                        !string.IsNullOrWhiteSpace(patch.Source?.hash) &&
+                        !string.Equals(prepared.sourceFbxHash, patch.Source.hash, StringComparison.OrdinalIgnoreCase))
                     {
-                        if (string.IsNullOrWhiteSpace(patch.BinPath) || !File.Exists(patch.BinPath))
+                        throw new InvalidDataException($"Payload '{patch.Patch.path}' does not match the original base model hash.");
+                    }
+
+                    foreach (var delivered in prepared.renderers)
+                    {
+                        if (delivered?.mesh == null)
                         {
-                            throw new FileNotFoundException($"Version {version.version} is not downloaded. Download it first, then submit its base stats.");
+                            throw new InvalidDataException($"Advanced mesh payload '{patch.Patch.path}' contains an empty renderer mesh.");
                         }
-                        string keyPath = NativeMeshPayloadService.IsPlainPayloadTransform(patch.Patch?.transform) ? null : patch.OriginalFbxPath;
-                        var prepared = NativeMeshPayloadService.ReadPayloadForPreview(patch.Patch, patch.BinPath, keyPath);
-                        customPart = MeasurePreparedPayload(prepared);
+
+                        var binding = ResolveBindingForDeliveredRenderer(patch.Source, delivered);
+                        var origSmr = NativeMeshPayloadService.ResolveCustomRenderer(origModel.transform, binding);
+                        if (origSmr == null || origSmr.sharedMesh == null)
+                        {
+                            throw new InvalidDataException($"Could not find original renderer '{DescribeBinding(binding)}' on '{origUnityPath}'.");
+                        }
+
+                        string claimKey = $"{origUnityPath}|{origSmr.GetInstanceID()}";
+                        if (!claimedOriginalRenderers.Add(claimKey))
+                        {
+                            throw new InvalidDataException($"Original renderer '{origSmr.name}' on '{origUnityPath}' was matched more than once across delivered patches.");
+                        }
+
+                        Mesh generatedMesh = NativeMeshPayloadService.CreateMeshFromPreparedData(delivered.mesh);
+                        tempGeneratedMeshes.Add(generatedMesh);
+
+                        originalMeshes.Add(origSmr.sharedMesh);
+                        customMeshes.Add(generatedMesh);
+                        customAssumeReadable.Add(true);
                     }
                 }
                 else
                 {
                     byte[] decodedBytes = VersionFbxExport.Decode(patch);
                     string tempFbxFile = Path.Combine(Path.GetTempPath(), $"mcb_stats_{Guid.NewGuid():N}.fbx");
-                    try
+                    File.WriteAllBytes(tempFbxFile, decodedBytes);
+                    tempDiskFiles.Add(tempFbxFile);
+
+                    var customModel = NativeMeshPayloadService.ImportExternalFbxForPayload(tempFbxFile, out string decodedTemp);
+                    if (!string.IsNullOrWhiteSpace(decodedTemp)) decodedTempFbxPaths.Add(decodedTemp);
+                    if (customModel == null)
                     {
-                        File.WriteAllBytes(tempFbxFile, decodedBytes);
-                        var customModel = NativeMeshPayloadService.ImportExternalFbxForPayload(tempFbxFile, out decodedTemp);
-                        if (customModel == null)
+                        throw new InvalidDataException($"Decoded FBX for '{origUnityPath}' could not be imported.");
+                    }
+
+                    var smrPaths = patch.Source?.smrPaths;
+                    var origSide = ResolveStrictModelRenderers(origModel, smrPaths, "original");
+                    var customSide = ResolveStrictModelRenderers(customModel, smrPaths, "custom");
+                    if (smrPaths != null && smrPaths.Any(e => e != null) && origSide.Count != customSide.Count)
+                    {
+                        throw new InvalidDataException($"Renderer bindings did not resolve to the same number of meshes on '{origUnityPath}'.");
+                    }
+
+                    foreach (var origSmr in origSide)
+                    {
+                        string claimKey = $"{origUnityPath}|{origSmr.GetInstanceID()}";
+                        if (!claimedOriginalRenderers.Add(claimKey))
                         {
-                            throw new InvalidDataException($"Decoded FBX for '{origPath}' could not be imported.");
+                            throw new InvalidDataException($"Original renderer '{origSmr.name}' on '{origUnityPath}' was matched more than once.");
                         }
-                        customPart = MeasureModelRenderers(customModel, smrPaths, stripNonDynamicNormals: false, keepDynamicNormalShape: null, assumeReadable: false);
+                        originalMeshes.Add(origSmr.sharedMesh);
                     }
-                    finally
+                    foreach (var customSmr in customSide)
                     {
-                        try { if (File.Exists(tempFbxFile)) File.Delete(tempFbxFile); } catch (IOException) { }
+                        customMeshes.Add(customSmr.sharedMesh);
+                        customAssumeReadable.Add(false);
                     }
                 }
-
-                AddTo(original, origPart, ref origHasDownload);
-                AddTo(custom, customPart, ref customHasDownload);
-                measuredAny = true;
             }
-            finally
+
+            if (originalMeshes.Count == 0 || customMeshes.Count == 0)
             {
-                if (!string.IsNullOrWhiteSpace(decodedTemp))
-                {
-                    NativeMeshPayloadService.DeleteTemporaryImportedFbx(decodedTemp);
-                }
-                FileManagerService.DeleteTemporaryImport(origTemp);
+                throw new InvalidOperationException("No measurable base meshes were found for this version.");
+            }
+
+            MeasureMeshPairWithFlags(
+                originalMeshes,
+                customMeshes,
+                stripNonDynamicCustomNormals: false,
+                keepDynamicNormalShape: null,
+                customAssumeReadable,
+                out var origStats,
+                out var customStats,
+                out downloadOmissionReason);
+
+            return CustomBaseStats.FromComparison(origStats, customStats, sourceVersionKey);
+        }
+        finally
+        {
+            for (int i = 0; i < tempGeneratedMeshes.Count; i++)
+            {
+                if (tempGeneratedMeshes[i] != null) UnityEngine.Object.DestroyImmediate(tempGeneratedMeshes[i]);
+            }
+            for (int i = 0; i < decodedTempFbxPaths.Count; i++)
+            {
+                try { NativeMeshPayloadService.DeleteTemporaryImportedFbx(decodedTempFbxPaths[i]); }
+                catch (Exception ex) { MCBLogger.LogWarning($"[MCB] Could not clean up temporary decoded FBX '{decodedTempFbxPaths[i]}': {ex.Message}"); }
+            }
+            for (int i = 0; i < origTempFolders.Count; i++)
+            {
+                SafeDeleteTemporaryImport(origTempFolders[i]);
+            }
+            for (int i = 0; i < tempDiskFiles.Count; i++)
+            {
+                try { if (File.Exists(tempDiskFiles[i])) File.Delete(tempDiskFiles[i]); }
+                catch (Exception ex) { MCBLogger.LogWarning($"[MCB] Could not delete temporary file '{tempDiskFiles[i]}': {ex.Message}"); }
             }
         }
-
-        if (!measuredAny)
-        {
-            throw new InvalidOperationException("No measurable base meshes were found for this version.");
-        }
-
-        return CustomBaseStats.FromComparison(original, custom);
     }
 
-    internal static List<Mesh> ResolveStrictModelMeshes(
+    private static string VerifyOriginalFileForPatch(
+        VersionActions.VersionModelPatch patch,
+        string origUnityPath,
+        bool isPlain)
+    {
+        if (isPlain)
+        {
+            string plainPath = ResolveExistingOriginalFilePath(origUnityPath);
+            if (string.IsNullOrWhiteSpace(plainPath))
+            {
+                throw new FileNotFoundException($"Original base model '{origUnityPath}' was not found.");
+            }
+            return plainPath;
+        }
+
+        string keyPath = !string.IsNullOrWhiteSpace(patch.OriginalFbxPath)
+            ? Path.GetFullPath(patch.OriginalFbxPath)
+            : ResolveExistingOriginalFilePath(origUnityPath);
+        if (string.IsNullOrWhiteSpace(keyPath) || !File.Exists(keyPath))
+        {
+            throw new FileNotFoundException($"Original base model '{origUnityPath}' was not found.");
+        }
+
+        string expectedHash = patch.Source?.hash;
+        if (string.IsNullOrWhiteSpace(expectedHash))
+        {
+            expectedHash = ReadMetadataString(patch.Patch?.metadata, "sourceHash");
+        }
+        if (string.IsNullOrWhiteSpace(expectedHash))
+        {
+            throw new InvalidDataException($"Original base hash metadata is missing for '{origUnityPath}'.");
+        }
+
+        string actualHash = ContentHash.Proof(keyPath);
+        if (!string.Equals(actualHash, expectedHash, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException($"Original base model '{origUnityPath}' does not match this version's original file hash.");
+        }
+
+        return keyPath;
+    }
+
+    private static ModelFileSmrPathData ResolveBindingForDeliveredRenderer(
+        ModelFileData source,
+        NativeMeshPayloadService.PreparedPayloadRendererData delivered)
+    {
+        var smrPaths = source?.smrPaths;
+        if (smrPaths != null && smrPaths.Count > 0)
+        {
+            if (!string.IsNullOrWhiteSpace(delivered.avatarPath))
+            {
+                var byAvatar = smrPaths.FirstOrDefault(s => s != null && string.Equals(s.avatarPath, delivered.avatarPath, StringComparison.Ordinal));
+                if (byAvatar != null) return byAvatar;
+            }
+            if (!string.IsNullOrWhiteSpace(delivered.fbxMeshPath))
+            {
+                var byFbx = smrPaths.FirstOrDefault(s => s != null && string.Equals(s.fbxMeshPath, delivered.fbxMeshPath, StringComparison.Ordinal));
+                if (byFbx != null) return byFbx;
+            }
+            if (!string.IsNullOrWhiteSpace(delivered.meshName))
+            {
+                var byMesh = smrPaths.FirstOrDefault(s => s != null && string.Equals(s.meshName, delivered.meshName, StringComparison.Ordinal));
+                if (byMesh != null) return byMesh;
+            }
+            if (!string.IsNullOrWhiteSpace(delivered.rendererName))
+            {
+                var byRenderer = smrPaths.FirstOrDefault(s => s != null && string.Equals(s.rendererName, delivered.rendererName, StringComparison.Ordinal));
+                if (byRenderer != null) return byRenderer;
+            }
+        }
+
+        return new ModelFileSmrPathData
+        {
+            avatarPath = delivered.avatarPath,
+            fbxMeshPath = delivered.fbxMeshPath,
+            meshName = delivered.meshName,
+            rendererName = delivered.rendererName
+        };
+    }
+
+    internal static List<SkinnedMeshRenderer> ResolveStrictModelRenderers(
         GameObject modelRoot,
         IEnumerable<ModelFileSmrPathData> smrPaths,
         string sideLabel)
@@ -374,7 +727,7 @@ public static class CustomBaseStatsService
             .Where(e => e != null)
             .ToList();
 
-        var meshes = new List<Mesh>();
+        var renderers = new List<SkinnedMeshRenderer>();
         var seenRenderers = new HashSet<int>();
         if (mappings.Count > 0)
         {
@@ -387,10 +740,10 @@ public static class CustomBaseStatsService
                 }
                 if (seenRenderers.Add(smr.GetInstanceID()))
                 {
-                    meshes.Add(smr.sharedMesh);
+                    renderers.Add(smr);
                 }
             }
-            return meshes;
+            return renderers;
         }
 
         foreach (var smr in modelRoot.GetComponentsInChildren<SkinnedMeshRenderer>(true))
@@ -398,16 +751,26 @@ public static class CustomBaseStatsService
             if (smr == null || smr.sharedMesh == null) continue;
             if (seenRenderers.Add(smr.GetInstanceID()))
             {
-                meshes.Add(smr.sharedMesh);
+                renderers.Add(smr);
             }
         }
 
-        if (meshes.Count == 0)
+        if (renderers.Count == 0)
         {
             throw new InvalidDataException($"No skinned base meshes were found on the {sideLabel} model.");
         }
 
-        return meshes;
+        return renderers;
+    }
+
+    internal static List<Mesh> ResolveStrictModelMeshes(
+        GameObject modelRoot,
+        IEnumerable<ModelFileSmrPathData> smrPaths,
+        string sideLabel)
+    {
+        return ResolveStrictModelRenderers(modelRoot, smrPaths, sideLabel)
+            .Select(smr => smr.sharedMesh)
+            .ToList();
     }
 
     internal static string DescribeBinding(ModelFileSmrPathData entry)
@@ -467,7 +830,8 @@ public static class CustomBaseStatsService
                 list,
                 stripNonDynamicNormals,
                 keepDynamicNormalShape,
-                assumeReadable,
+                assumeReadablePerMesh: null,
+                defaultAssumeReadable: assumeReadable,
                 ref tempReadableDir,
                 tempReadableModels,
                 preparedMeshes,
@@ -498,7 +862,8 @@ public static class CustomBaseStatsService
         IReadOnlyList<Mesh> meshes,
         bool stripNonDynamicNormals,
         Func<string, bool> keepDynamicNormalShape,
-        bool assumeReadable,
+        IReadOnlyList<bool> assumeReadablePerMesh,
+        bool defaultAssumeReadable,
         ref string tempReadableDir,
         Dictionary<string, GameObject> tempReadableModels,
         List<Mesh> preparedMeshesForBundle,
@@ -507,8 +872,10 @@ public static class CustomBaseStatsService
         var result = new CustomBaseStatValues();
         long ramBytes = 0L;
 
-        foreach (var rawMesh in meshes ?? Array.Empty<Mesh>())
+        int meshCount = meshes?.Count ?? 0;
+        for (int index = 0; index < meshCount; index++)
         {
+            var rawMesh = meshes[index];
             if (rawMesh == null) continue;
 
             // Blendshapes, triangles, and material slots are exact counts on the mesh.
@@ -531,6 +898,9 @@ public static class CustomBaseStatsService
 
             long vertexBytes = VertexBytes(mesh);
             long shapeRawBytes = MeasureBlendShapeMemory(mesh, stripNonDynamicNormals, keepDynamicNormalShape);
+            bool assumeReadable = assumeReadablePerMesh != null && index < assumeReadablePerMesh.Count
+                ? assumeReadablePerMesh[index]
+                : defaultAssumeReadable;
             bool runtimeReadable = assumeReadable || originallyReadable;
             ramBytes += vertexBytes * (runtimeReadable ? 2L : 1L) + shapeRawBytes;
 
@@ -939,28 +1309,6 @@ public static class CustomBaseStatsService
         return rawBytes;
     }
 
-    private static CustomBaseStatValues MeasurePreparedPayload(NativeMeshPayloadService.PreparedPayloadAssetData prepared)
-    {
-        if (prepared?.renderers == null) return new CustomBaseStatValues();
-        var tempMeshes = new List<Mesh>();
-        try
-        {
-            foreach (var renderer in prepared.renderers)
-            {
-                if (renderer?.mesh == null) continue;
-                tempMeshes.Add(NativeMeshPayloadService.CreateMeshFromPreparedData(renderer.mesh));
-            }
-            return MeasureMeshList(tempMeshes, stripNonDynamicNormals: false, keepDynamicNormalShape: null, assumeReadable: true);
-        }
-        finally
-        {
-            for (int i = 0; i < tempMeshes.Count; i++)
-            {
-                if (tempMeshes[i] != null) UnityEngine.Object.DestroyImmediate(tempMeshes[i]);
-            }
-        }
-    }
-
     private static Mesh LoadTemporaryReadableMesh(
         Mesh originalMesh,
         ref string tempDir,
@@ -1018,38 +1366,6 @@ public static class CustomBaseStatsService
             {
                 return smr.sharedMesh;
             }
-        }
-        return null;
-    }
-
-    private static Func<string, bool> BuildDynamicNormalPredicate(
-        bool useAdvancedMesh,
-        bool includeBody,
-        bool includeFlexing,
-        IReadOnlyList<MeshBlendshapeSelection> selections)
-    {
-        if (!useAdvancedMesh) return null;
-        var explicitNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (selections != null)
-        {
-            foreach (var sel in selections)
-            {
-                if (sel?.names == null) continue;
-                foreach (string name in sel.names)
-                {
-                    if (!string.IsNullOrWhiteSpace(name)) explicitNames.Add(name);
-                }
-            }
-        }
-        if (explicitNames.Count > 0)
-        {
-            return shapeName => !string.IsNullOrEmpty(shapeName) && explicitNames.Contains(shapeName);
-        }
-        if (includeBody || includeFlexing)
-        {
-            return shapeName => !string.IsNullOrEmpty(shapeName) &&
-                ((includeBody && shapeName.IndexOf("muscle", StringComparison.OrdinalIgnoreCase) >= 0) ||
-                 (includeFlexing && shapeName.IndexOf("flex", StringComparison.OrdinalIgnoreCase) >= 0));
         }
         return null;
     }

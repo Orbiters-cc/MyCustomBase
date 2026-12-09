@@ -109,6 +109,7 @@ public static class VersionBuilder
             }
 
             metadata.sourceVersionKey = sourceVersionKey;
+            CustomBaseStatsService.PopulateBuiltVersionStatsSafe(staging, metadata, packageEntries);
             if (originalVersions != null) yield return OriginalBaseVariantBuilder.AddToBuildCoroutine(staging, metadata, originalVersions);
             metadata.isUnsubmitted = true;
             Mark("Create metadata");

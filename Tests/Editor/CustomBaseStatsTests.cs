@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using Newtonsoft.Json;
 using NUnit.Framework;
 using UnityEditor;
@@ -365,6 +366,270 @@ public class CustomBaseStatsTests
         Assert.AreEqual(20, failStats.original.polygons);
         Assert.AreEqual(32, failStats.custom.polygons);
         Assert.IsNotEmpty(failReason);
+    }
+
+    private GameObject MakeRiggedModelRoot(string name, params (string childName, Mesh mesh)[] parts)
+    {
+        var root = new GameObject(name);
+        created.Add(root);
+        var bone = new GameObject("Bone");
+        bone.transform.SetParent(root.transform, false);
+        foreach (var part in parts)
+        {
+            part.mesh.bindposes = new[] { Matrix4x4.identity };
+            part.mesh.boneWeights = Enumerable.Repeat(new BoneWeight { weight0 = 1f }, part.mesh.vertexCount).ToArray();
+            var child = new GameObject(part.childName);
+            child.transform.SetParent(root.transform, false);
+            var smr = child.AddComponent<SkinnedMeshRenderer>();
+            smr.sharedMesh = part.mesh;
+            smr.bones = new[] { bone.transform };
+            smr.rootBone = bone.transform;
+        }
+        return root;
+    }
+
+    [Test]
+    public void SplitTwoRendererRelocatedOriginal_PublishAndBackfillMatchByteForByte()
+    {
+        string testDir = "Assets/MCB_StatsSplitTest_" + Guid.NewGuid().ToString("N");
+        Directory.CreateDirectory(Path.GetFullPath(testDir));
+        createdAssetPaths.Add(testDir);
+
+        // Save original Body and Head meshes + prefab at a relocated path different from metadata's original path.
+        var origBodyMesh = MakeMesh("Body", quadCount: 8, subMeshCount: 2, blendShapeCount: 2, withNormalDeltas: false);
+        var origHeadMesh = MakeMesh("Head", quadCount: 6, subMeshCount: 1, blendShapeCount: 3, withNormalDeltas: false);
+        AssetDatabase.CreateAsset(UnityEngine.Object.Instantiate(origBodyMesh), testDir + "/orig_body.asset");
+        AssetDatabase.CreateAsset(UnityEngine.Object.Instantiate(origHeadMesh), testDir + "/orig_head.asset");
+        AssetDatabase.SaveAssets();
+        var savedOrigBody = AssetDatabase.LoadAssetAtPath<Mesh>(testDir + "/orig_body.asset");
+        var savedOrigHead = AssetDatabase.LoadAssetAtPath<Mesh>(testDir + "/orig_head.asset");
+
+        var origTempGo = MakeRiggedModelRoot("OrigModel", ("Body", savedOrigBody), ("Head", savedOrigHead));
+        string relocatedOrigUnityPath = testDir + "/RelocatedBase.prefab";
+        var origPrefab = PrefabUtility.SaveAsPrefabAsset(origTempGo, relocatedOrigUnityPath);
+        Assert.NotNull(origPrefab);
+        string relocatedOrigFullPath = Path.GetFullPath(relocatedOrigUnityPath);
+        string origHash = ContentHash.Proof(relocatedOrigFullPath);
+
+        // Custom Body + Head with per-mesh dynamic normals selected ONLY on Head/Shape_1 (NOT on Body/Muscle_Chest).
+        var customBodyMesh = MakeMesh("Body", quadCount: 14, subMeshCount: 3, blendShapeCount: 4, withNormalDeltas: true);
+        var customHeadMesh = MakeMesh("Head", quadCount: 10, subMeshCount: 2, blendShapeCount: 5, withNormalDeltas: true);
+        var customRoot = MakeRiggedModelRoot("CustomModel", ("Body", customBodyMesh), ("Head", customHeadMesh));
+
+        var smrPaths = new List<ModelFileSmrPathData>
+        {
+            new ModelFileSmrPathData { avatarPath = "Body", fbxMeshPath = "Body", meshName = "Body", rendererName = "Body" },
+            new ModelFileSmrPathData { avatarPath = "Head", fbxMeshPath = "Head", meshName = "Head", rendererName = "Head" },
+        };
+
+        string stagingDir = testDir + "/staging";
+        Directory.CreateDirectory(Path.GetFullPath(stagingDir));
+        string binUnityPath = stagingDir + "/01_Base_advancedMesh.bin";
+        var perMeshSelection = new List<MeshBlendshapeSelection>
+        {
+            new MeshBlendshapeSelection { mesh = "Head", names = new List<string> { "Shape_1" } }
+        };
+
+        var built = NativeMeshPayloadService.WriteEncryptedPayload(
+            relocatedOrigFullPath,
+            customRoot,
+            smrPaths,
+            new FileManagerService(),
+            Path.GetFullPath(binUnityPath),
+            bakeDynamicNormals: true,
+            includeDynamicNormalsBody: false,
+            includeDynamicNormalsFlexing: false,
+            sourcePoseRoot: origPrefab.transform,
+            createDeliveryVariants: true,
+            dynamicNormalSelections: perMeshSelection,
+            encrypt: true);
+        Assert.NotNull(built.parts);
+        Assert.AreEqual(2, built.parts.Count, "Two renderers must ship as two split delivery parts.");
+
+        // Authoring sourcePath intentionally differs from relocatedOrigUnityPath to test path override lookup via patch.Source.
+        const string authoredSourcePath = "Assets/AuthoringFolder/OriginalBase.fbx";
+        var sourceFile = new ModelFileData
+        {
+            id = 77,
+            path = authoredSourcePath,
+            hash = origHash,
+            type = "FBX",
+            role = "SOURCE",
+            smrPaths = smrPaths
+        };
+        var entry = new FileManagerService.ModelFilePackageEntry
+        {
+            sourceFbxPath = relocatedOrigFullPath,
+            localTargetPath = relocatedOrigUnityPath,
+            sourceHash = origHash,
+            useAdvancedMeshReplacement = true,
+            binUnityPath = binUnityPath,
+            payloadParts = built.parts,
+            smrPaths = smrPaths
+        };
+        var basePatchFile = new ModelFileData
+        {
+            path = Path.GetFileName(binUnityPath),
+            hash = built.binHash,
+            outputHash = built.payloadHash,
+            compression = built.payloadCompression,
+            type = "BIN",
+            role = "PATCH",
+            transform = NativeMeshPayloadService.TransformName,
+            sourceModelFileId = sourceFile.id,
+            metadata = new Dictionary<string, object>
+            {
+                { "sourcePath", authoredSourcePath },
+                { "sourceHash", origHash },
+                { NativeMeshPayloadService.PayloadCompressionMetadataKey, built.payloadCompression }
+            }
+        };
+        var expandedFiles = NativeMeshPayloadService.ExpandRendererParts(
+            new List<ModelFileData> { basePatchFile },
+            new List<FileManagerService.ModelFilePackageEntry> { entry });
+        Assert.AreEqual(2, expandedFiles.Length);
+
+        var metadata = new CustomBaseVersion
+        {
+            assetId = 9001,
+            version = "1.0.0",
+            sourceVersionKey = "orig-key-1",
+            sourceFiles = new[] { sourceFile },
+            versionFiles = expandedFiles
+        };
+
+        // 1. Publish path (including an avatar-only DirectAsset entry to verify mixed-package parity).
+        var avatarOnlyPatch = new ModelFileData
+        {
+            path = "02_Other avatar.asset",
+            type = "PREFAB",
+            role = "PATCH",
+            transform = ModelFileTransforms.DirectAsset
+        };
+        var mixedMetadata = new CustomBaseVersion
+        {
+            assetId = metadata.assetId,
+            version = metadata.version,
+            sourceVersionKey = metadata.sourceVersionKey,
+            sourceFiles = metadata.sourceFiles,
+            versionFiles = expandedFiles.Concat(new[] { avatarOnlyPatch }).ToArray()
+        };
+        var publishStats = CustomBaseStatsService.ComputeForBuiltVersion(
+            stagingDir,
+            mixedMetadata,
+            new List<FileManagerService.ModelFilePackageEntry> { entry },
+            out string pubOmission);
+        Assert.IsNull(pubOmission);
+
+        // 2. Backfill path (same two split patches with relocated original).
+        var backfillPatches = expandedFiles.Select(pf => new VersionActions.VersionModelPatch
+        {
+            Patch = pf,
+            Source = sourceFile,
+            AdvancedMesh = true,
+            TargetFbxPath = relocatedOrigUnityPath,
+            BinPath = MCBUtils.CombineUnityPath(stagingDir, Path.GetFileName(pf.path)),
+            OriginalFbxPath = relocatedOrigFullPath
+        }).ToList();
+        var backfillStats = CustomBaseStatsService.MeasurePatches(backfillPatches, metadata.sourceVersionKey, out string backOmission);
+        Assert.IsNull(backOmission);
+
+        // Original is counted ONCE across both split patches: Body (2 shapes, 16 tris, 2 mats) + Head (3 shapes, 12 tris, 1 mat).
+        Assert.AreEqual(5, publishStats.original.blendshapes);
+        Assert.AreEqual(28, publishStats.original.polygons);
+        Assert.AreEqual(3, publishStats.original.materials);
+        Assert.AreEqual(9, publishStats.custom.blendshapes);
+        Assert.AreEqual(48, publishStats.custom.polygons);
+        Assert.AreEqual(5, publishStats.custom.materials);
+        Assert.AreEqual("orig-key-1", publishStats.sourceVersionKey);
+
+        // Publish and backfill must match byte-for-byte on every single field.
+        Assert.AreEqual(JsonConvert.SerializeObject(publishStats), JsonConvert.SerializeObject(backfillStats));
+
+        // 3. Empty dynamic-normal selection produces smaller custom RAM than per-mesh dynamic normal selection.
+        string emptyStagingDir = testDir + "/staging_empty";
+        Directory.CreateDirectory(Path.GetFullPath(emptyStagingDir));
+        string emptyBinPath = emptyStagingDir + "/01_Base_advancedMesh.bin";
+        var builtEmpty = NativeMeshPayloadService.WriteEncryptedPayload(
+            relocatedOrigFullPath,
+            customRoot,
+            smrPaths,
+            new FileManagerService(),
+            Path.GetFullPath(emptyBinPath),
+            bakeDynamicNormals: false,
+            includeDynamicNormalsBody: false,
+            includeDynamicNormalsFlexing: false,
+            sourcePoseRoot: origPrefab.transform,
+            createDeliveryVariants: true,
+            dynamicNormalSelections: null,
+            encrypt: true);
+        var entryEmpty = new FileManagerService.ModelFilePackageEntry
+        {
+            sourceFbxPath = relocatedOrigFullPath,
+            localTargetPath = relocatedOrigUnityPath,
+            sourceHash = origHash,
+            useAdvancedMeshReplacement = true,
+            binUnityPath = emptyBinPath,
+            payloadParts = builtEmpty.parts,
+            smrPaths = smrPaths
+        };
+        var expandedEmpty = NativeMeshPayloadService.ExpandRendererParts(
+            new List<ModelFileData>
+            {
+                new ModelFileData
+                {
+                    path = Path.GetFileName(emptyBinPath),
+                    hash = builtEmpty.binHash,
+                    outputHash = builtEmpty.payloadHash,
+                    compression = builtEmpty.payloadCompression,
+                    type = "BIN",
+                    role = "PATCH",
+                    transform = NativeMeshPayloadService.TransformName,
+                    sourceModelFileId = sourceFile.id,
+                    metadata = new Dictionary<string, object>
+                    {
+                        { "sourcePath", authoredSourcePath },
+                        { "sourceHash", origHash },
+                        { NativeMeshPayloadService.PayloadCompressionMetadataKey, builtEmpty.payloadCompression }
+                    }
+                }
+            },
+            new List<FileManagerService.ModelFilePackageEntry> { entryEmpty });
+        var emptyMeta = new CustomBaseVersion
+        {
+            assetId = 9001,
+            version = "1.0.0",
+            sourceFiles = new[] { sourceFile },
+            versionFiles = expandedEmpty
+        };
+        var emptySelectionStats = CustomBaseStatsService.ComputeForBuiltVersion(
+            emptyStagingDir,
+            emptyMeta,
+            new List<FileManagerService.ModelFilePackageEntry> { entryEmpty },
+            out _);
+        Assert.Less(emptySelectionStats.custom.ramBytes, publishStats.custom.ramBytes,
+            "Per-mesh dynamic normal selection on Head must be reflected in the measured generated mesh RAM.");
+
+        // 4. Original file hash mismatch is rejected.
+        var badSource = new ModelFileData
+        {
+            id = 77,
+            path = authoredSourcePath,
+            hash = new string('0', 64),
+            type = "FBX",
+            role = "SOURCE",
+            smrPaths = smrPaths
+        };
+        var badPatches = backfillPatches.Select(p => new VersionActions.VersionModelPatch
+        {
+            Patch = p.Patch,
+            Source = badSource,
+            AdvancedMesh = true,
+            TargetFbxPath = p.TargetFbxPath,
+            BinPath = p.BinPath,
+            OriginalFbxPath = p.OriginalFbxPath
+        }).ToList();
+        Assert.Throws<InvalidDataException>(() => CustomBaseStatsService.MeasurePatches(badPatches, null, out _));
     }
 
     [Test]

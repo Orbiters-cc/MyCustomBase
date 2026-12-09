@@ -1298,12 +1298,6 @@ public partial class CreatorModeModule
             dependencies = fileManagerService.FindPrefabDependencies(logicPrefab),
             customBlendshapes = customBlendshapeEntries,
             extraCustomization = ExtraCustomizationUtils.ToArrayOrNull(extraCustomization),
-            stats = CustomBaseStatsService.ComputeForBuild(
-                packageEntries,
-                logicPrefab,
-                shouldIncludeCustomVeins,
-                customVeinsTexture,
-                fixedByAnimationAssetPaths),
             includeCustomVeins = shouldIncludeCustomVeins ? true : (bool?)null,
             customVeinsTexturePath = customVeinsAssetPath,
             includeDynamicNormalsBody = shouldIncludeDynamicNormalsBody ? true : (bool?)null,

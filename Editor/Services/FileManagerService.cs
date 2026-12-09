@@ -1170,14 +1170,6 @@ public class FileManagerService
                             entry.binUnityPath = binUnityPath;
                             entry.binHash = payloadResult.binHash;
 
-                            // Compute base-only stats while payloadSource (including any temporary external FBX) is loaded.
-                            CustomBaseStatsService.PopulateEntryStats(
-                                entry,
-                                payloadSource,
-                                includeDynamicNormalsBody,
-                                includeDynamicNormalsFlexing,
-                                dynamicNormalSelections);
-
                             // Avatar replacement is explicit and optional, also for Blender exports.
                         }
                         else
@@ -1226,23 +1218,7 @@ public class FileManagerService
 
                             entry.binUnityPath = binUnityPath;
                             entry.binHash = patch.binHash;
-
-                            CustomBaseStatsService.PopulateEntryStats(
-                                entry,
-                                entry.customFbx,
-                                includeDynamicNormalsBody,
-                                includeDynamicNormalsFlexing,
-                                dynamicNormalSelections);
                         }
-                    }
-                    else
-                    {
-                        CustomBaseStatsService.PopulateEntryStats(
-                            entry,
-                            null,
-                            includeDynamicNormalsBody,
-                            includeDynamicNormalsFlexing,
-                            dynamicNormalSelections);
                     }
                 }
                 finally

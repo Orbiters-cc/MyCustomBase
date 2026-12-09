@@ -147,6 +147,8 @@ public class CustomBaseVersion
     [JsonProperty(NullValueHandling = NullValueHandling.Ignore)] public string customVeinsTexturePath;
     [JsonProperty(NullValueHandling = NullValueHandling.Ignore)] public bool? includeDynamicNormalsBody;
     [JsonProperty(NullValueHandling = NullValueHandling.Ignore)] public bool? includeDynamicNormalsFlexing;
+    // Local-only explanation when base stats (or compressed mesh download size) could not be measured for an unsubmitted build.
+    [JsonProperty(NullValueHandling = NullValueHandling.Ignore)] public string statsUnavailableReason;
 
     [JsonIgnore] public bool isUnsubmitted; // Runtime flag, not saved to JSON
     [JsonIgnore] public bool isImported; // Runtime flag for offline imported versions, not saved to JSON
