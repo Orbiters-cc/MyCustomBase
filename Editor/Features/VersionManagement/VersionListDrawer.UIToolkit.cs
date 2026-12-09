@@ -1031,10 +1031,19 @@ public partial class VersionListDrawer
 
         try
         {
-            CustomBaseStats computed = CustomBaseStatsService.ComputeForStoredVersion(actions, ver);
+            CustomBaseStats computed = CustomBaseStatsService.ComputeForStoredVersion(actions, ver, out string omissionReason);
+            if (computed == null)
+            {
+                string why = string.IsNullOrWhiteSpace(omissionReason)
+                    ? "Base stats could not be computed for this version."
+                    : omissionReason;
+                EditorUtility.DisplayDialog("Base Stats", $"Could not submit base stats for v{ver.version}:\n{why}", "OK");
+                return;
+            }
+
             string token = editor.authToken;
             string url = $"{MCBUtils.getApiUrl("creator")}/assets/{ver.assetId}/versions/{ver.id}";
-            var result = await networkService.UpdateCreatorVersionStatsAsync(url, token, computed);
+            var result = await networkService.UpdateCreatorVersionStatsAsync(url, token, computed, ver.Revision);
             if (!result.success)
             {
                 EditorUtility.DisplayDialog("Base Stats", $"Could not submit base stats for v{ver.version}:\n{result.error}", "OK");
@@ -1042,8 +1051,10 @@ public partial class VersionListDrawer
             }
 
             ApplyVersionMetadata(ver, result.version);
-            MCBLogger.Log($"[MCB] Submitted base stats for version {ver.version}: {CustomBaseStatsService.FormatCompactSummary(result.version.stats)}");
-            EditorUtility.DisplayDialog("Base Stats", $"Base stats for v{ver.version} have been updated on the asset page.", "OK");
+            string summary = CustomBaseStatsService.FormatCompactSummary(result.version.stats);
+            MCBLogger.Log($"[MCB] Submitted base stats for version {ver.version}: {summary}");
+            string note = string.IsNullOrWhiteSpace(omissionReason) ? "" : $"\n\nNote: {omissionReason}";
+            EditorUtility.DisplayDialog("Base Stats", $"Base stats for v{ver.version} have been updated on the asset page.\n\n{summary}{note}", "OK");
         }
         catch (Exception ex)
         {
@@ -1106,6 +1117,7 @@ public partial class VersionListDrawer
         target.title = updated.title;
         target.changelog = updated.changelog;
         target.stats = updated.stats;
+        if (updated.revision > 0) target.revision = updated.revision;
     }
 
     private VisualElement CreateUserInfoUIToolkit(int uploaderId, bool includeBy = true)

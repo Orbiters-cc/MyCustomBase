@@ -730,17 +730,14 @@ public class NetworkService
         return (true, response.version, null);
     }
 
-    public async Task<(bool success, CustomBaseVersion version, string error)> UpdateCreatorVersionStatsAsync(string url, string authToken, CustomBaseStats stats)
+    public async Task<(bool success, CustomBaseVersion version, string error)> UpdateCreatorVersionStatsAsync(string url, string authToken, CustomBaseStats stats, int revision = 1)
     {
         if (stats == null)
         {
             return (false, null, "Base stats are required.");
         }
 
-        var payload = new CreatorVersionStatsUpdateRequest
-        {
-            stats = stats
-        };
+        var payload = BuildCreatorVersionStatsRequest(stats, revision);
 
         CreatorVersionMetadataUpdateResponse response;
         try
@@ -763,12 +760,31 @@ public class NetworkService
             return (false, null, $"Failed to parse stats update response: {ex.Message}");
         }
 
-        if (response?.version == null)
+        return ValidateCreatorVersionStatsResponse(response?.version, stats);
+    }
+
+    internal static object BuildCreatorVersionStatsRequest(CustomBaseStats stats, int revision)
+    {
+        return new CreatorVersionStatsUpdateRequest
+        {
+            stats = stats,
+            revision = revision > 0 ? revision : 1
+        };
+    }
+
+    internal static (bool success, CustomBaseVersion version, string error) ValidateCreatorVersionStatsResponse(CustomBaseVersion returnedVersion, CustomBaseStats sentStats)
+    {
+        if (returnedVersion == null)
         {
             return (false, null, "The server did not return the updated version.");
         }
 
-        return (true, response.version, null);
+        if (sentStats != null && (returnedVersion.stats == null || returnedVersion.stats.original == null || returnedVersion.stats.custom == null))
+        {
+            return (false, null, "This server does not store base stats yet.");
+        }
+
+        return (true, returnedVersion, null);
     }
 
     private class CreatorVersionMetadataUpdateRequest
@@ -780,6 +796,7 @@ public class NetworkService
     private class CreatorVersionStatsUpdateRequest
     {
         public CustomBaseStats stats;
+        public int revision;
     }
 
     private class CreatorVersionMetadataUpdateResponse

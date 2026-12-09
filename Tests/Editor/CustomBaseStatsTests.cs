@@ -742,6 +742,34 @@ public class CustomBaseStatsTests
     }
 
     [Test]
+    public void BackfillStatsRequestSendsOnlyStatsAndRevision_AndRejectsOldServerResponseWithoutStats()
+    {
+        var stats = CustomBaseStats.FromComparison(
+            new CustomBaseStatValues { blendshapes = 100, polygons = 20000, materials = 2, downloadBytes = 1000000L, ramBytes = 5000000L },
+            new CustomBaseStatValues { blendshapes = 140, polygons = 30000, materials = 3, downloadBytes = 1800000L, ramBytes = 8000000L },
+            "orig-v1");
+
+        // Request body carries ONLY stats and revision.
+        var payload = NetworkService.BuildCreatorVersionStatsRequest(stats, revision: 3);
+        var json = Newtonsoft.Json.Linq.JObject.Parse(JsonConvert.SerializeObject(payload));
+        CollectionAssert.AreEquivalent(new[] { "stats", "revision" }, json.Properties().Select(p => p.Name).ToArray());
+        Assert.AreEqual(3, (int)json["revision"]);
+
+        var defaultRevJson = Newtonsoft.Json.Linq.JObject.Parse(JsonConvert.SerializeObject(NetworkService.BuildCreatorVersionStatsRequest(stats, revision: 0)));
+        Assert.AreEqual(1, (int)defaultRevJson["revision"]);
+
+        // An older server that ignores stats returns version with stats == null -> reported clearly as unsupported.
+        var oldServer = NetworkService.ValidateCreatorVersionStatsResponse(new CustomBaseVersion { id = 12, version = "1.0.0", stats = null }, stats);
+        Assert.IsFalse(oldServer.success);
+        StringAssert.Contains("does not store base stats yet", oldServer.error);
+
+        // Updated server returns stored stats -> success.
+        var okServer = NetworkService.ValidateCreatorVersionStatsResponse(new CustomBaseVersion { id = 12, version = "1.0.0", stats = stats, revision = 3 }, stats);
+        Assert.IsTrue(okServer.success);
+        Assert.NotNull(okServer.version.stats);
+    }
+
+    [Test]
     public void ExactCountsAndSignedDeltas_PositiveAndNegative()
     {
         var origMesh = MakeMesh("Body", quadCount: 10, subMeshCount: 2, blendShapeCount: 4, withNormalDeltas: false);
