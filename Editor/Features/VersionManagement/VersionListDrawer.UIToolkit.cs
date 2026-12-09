@@ -22,6 +22,7 @@ public partial class VersionListDrawer
     private static string editingVersionTitleDraft = "";
     private static string editingVersionChangelogDraft = "";
     private static bool isUpdatingVersionMetadata;
+    private static bool isUpdatingVersionStats;
     private static string versionMetadataUpdateError;
     
     // Special reset version identifier
@@ -719,6 +720,28 @@ public partial class VersionListDrawer
             details.Add(CreateMeshChangesRow(ver));
         }
 
+        string statsSummary = CustomBaseStatsService.FormatCompactSummary(ver?.stats);
+        if (!string.IsNullOrEmpty(statsSummary))
+        {
+            var statsLabel = CreateLabel(statsSummary, 11, FontStyle.Normal, new Color(0.78f, 0.86f, 0.82f));
+            statsLabel.style.whiteSpace = WhiteSpace.Normal;
+            statsLabel.style.marginTop = 4;
+            details.Add(statsLabel);
+        }
+
+        if (CanEditVersion(ver) && VersionActions.ShipsMeshes(ver))
+        {
+            string label = isUpdatingVersionStats
+                ? "Submitting base stats..."
+                : (ver.stats == null ? "Submit base stats" : "Update base stats");
+            var statsButton = CreateTextButton(label, () => SubmitVersionStats(ver));
+            statsButton.tooltip = "Compute base-only stats from this version's meshes (ignoring avatar textures and accessories) and send them to the asset page.";
+            statsButton.SetEnabled(!isUpdatingVersionStats && !isUpdatingVersionMetadata && !editor.isDownloading && !editor.isApplying);
+            statsButton.style.alignSelf = Align.FlexStart;
+            statsButton.style.marginTop = 4;
+            details.Add(statsButton);
+        }
+
         if (ver != null && ver.uploaderId > 0)
         {
             details.Add(CreateUserInfoUIToolkit(ver.uploaderId, false));
@@ -838,6 +861,7 @@ public partial class VersionListDrawer
     private static bool HasVersionDetails(CustomBaseVersion ver)
     {
         return !string.IsNullOrWhiteSpace(ver?.changelog) ||
+               ver?.stats != null ||
                VersionActions.ShipsMeshes(ver) ||
                ExtraCustomizationUtils.GetFlags(ver?.extraCustomization).Count > 0;
     }
@@ -995,6 +1019,44 @@ public partial class VersionListDrawer
         RefreshVersionUi();
     }
 
+    private async void SubmitVersionStats(CustomBaseVersion ver)
+    {
+        if (!CanEditVersion(ver) || isUpdatingVersionStats)
+        {
+            return;
+        }
+
+        isUpdatingVersionStats = true;
+        RefreshVersionUi();
+
+        try
+        {
+            CustomBaseStats computed = CustomBaseStatsService.ComputeForStoredVersion(actions, ver);
+            string token = editor.authToken;
+            string url = $"{MCBUtils.getApiUrl("creator")}/assets/{ver.assetId}/versions/{ver.id}";
+            var result = await networkService.UpdateCreatorVersionStatsAsync(url, token, computed);
+            if (!result.success)
+            {
+                EditorUtility.DisplayDialog("Base Stats", $"Could not submit base stats for v{ver.version}:\n{result.error}", "OK");
+                return;
+            }
+
+            ApplyVersionMetadata(ver, result.version);
+            MCBLogger.Log($"[MCB] Submitted base stats for version {ver.version}: {CustomBaseStatsService.FormatCompactSummary(result.version.stats)}");
+            EditorUtility.DisplayDialog("Base Stats", $"Base stats for v{ver.version} have been updated on the asset page.", "OK");
+        }
+        catch (Exception ex)
+        {
+            MCBLogger.LogWarning($"[MCB] Could not submit base stats for v{ver.version}: {ex.Message}");
+            EditorUtility.DisplayDialog("Base Stats", $"Could not compute or submit base stats for v{ver.version}:\n{ex.Message}", "OK");
+        }
+        finally
+        {
+            isUpdatingVersionStats = false;
+            RefreshVersionUi();
+        }
+    }
+
     private void ApplyVersionMetadata(CustomBaseVersion original, CustomBaseVersion updated)
     {
         if (updated == null)
@@ -1043,6 +1105,7 @@ public partial class VersionListDrawer
         target.id = updated.id;
         target.title = updated.title;
         target.changelog = updated.changelog;
+        target.stats = updated.stats;
     }
 
     private VisualElement CreateUserInfoUIToolkit(int uploaderId, bool includeBy = true)

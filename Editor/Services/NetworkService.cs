@@ -730,10 +730,56 @@ public class NetworkService
         return (true, response.version, null);
     }
 
+    public async Task<(bool success, CustomBaseVersion version, string error)> UpdateCreatorVersionStatsAsync(string url, string authToken, CustomBaseStats stats)
+    {
+        if (stats == null)
+        {
+            return (false, null, "Base stats are required.");
+        }
+
+        var payload = new CreatorVersionStatsUpdateRequest
+        {
+            stats = stats
+        };
+
+        CreatorVersionMetadataUpdateResponse response;
+        try
+        {
+            response = await McbHttp.JsonAsync<CreatorVersionMetadataUpdateResponse>(HttpMethod.Put, url, authToken, payload,
+                MCBRequestPolicy.Backend("Update version base stats"), GetTimeoutSeconds(NetworkRequestType.Upload));
+        }
+        catch (OrbitersHttpException ex)
+        {
+            string serverMessage = CreateBodySnippet(ex.Body, 500);
+            string error = $"Stats update failed: [{ex.StatusCode}] {ex.Message}";
+            if (!string.IsNullOrWhiteSpace(serverMessage))
+            {
+                error += $" | {serverMessage}";
+            }
+            return (false, null, error);
+        }
+        catch (JsonException ex)
+        {
+            return (false, null, $"Failed to parse stats update response: {ex.Message}");
+        }
+
+        if (response?.version == null)
+        {
+            return (false, null, "The server did not return the updated version.");
+        }
+
+        return (true, response.version, null);
+    }
+
     private class CreatorVersionMetadataUpdateRequest
     {
         public string title;
         public string changelog;
+    }
+
+    private class CreatorVersionStatsUpdateRequest
+    {
+        public CustomBaseStats stats;
     }
 
     private class CreatorVersionMetadataUpdateResponse

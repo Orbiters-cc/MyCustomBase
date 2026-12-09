@@ -115,6 +115,7 @@ public class CustomBaseVersion
     [JsonProperty] public string[] defaultAviHash;
     [JsonProperty] public CustomBlendshapeEntry[] customBlendshapes;
     [JsonProperty] public object[] extraCustomization;
+    [JsonProperty(NullValueHandling = NullValueHandling.Ignore)] public CustomBaseStats stats;
     [JsonProperty] public Dictionary<string, string> dependencies;
     [JsonProperty] public ModelFileData[] sourceFiles;
     [JsonProperty] public ModelFileData[] versionFiles;
