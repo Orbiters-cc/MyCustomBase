@@ -1390,12 +1390,13 @@ public partial class CreatorModeModule
 
         MCBCreatorHelpBoxElement versionWarningBox = null;
         MCBCreatorHelpBoxElement metadataWarningBox = null;
+        MCBCreatorHelpBoxElement pendingStatsBox = null;
         Button buildButton = null;
         Button publishButton = null;
 
         Action refreshValidation = () =>
         {
-            UpdateSubmissionValidation(versionWarningBox, metadataWarningBox, buildButton, publishButton);
+            UpdateSubmissionValidation(versionWarningBox, metadataWarningBox, pendingStatsBox, buildButton, publishButton);
         };
         refreshSubmissionValidation = refreshValidation;
 
@@ -1456,6 +1457,9 @@ public partial class CreatorModeModule
         metadataWarningBox = CreateHelpBox(string.Empty, HelpBoxMessageType.Warning);
         root.Add(metadataWarningBox);
 
+        pendingStatsBox = CreateHelpBox(string.Empty, HelpBoxMessageType.Info);
+        root.Add(pendingStatsBox);
+
         var buttonRow = CreateCreatorRow();
         buttonRow.AddToClassList("mcb-creator-submit");
         buildButton = CreateTextButton(session.isSubmitting ? "Working..." : "Build Version", "Build the new version files and apply them locally as a temporary version.", () =>
@@ -1492,7 +1496,9 @@ public partial class CreatorModeModule
                 }
                 return;
             }
-            if (EditorUtility.DisplayDialog("Confirm Publish", $"This will upload the built version to the server and create a Mixer Git release checkpoint commit.\n\nVersion: {newVersionString} ({newVersionScope})\n{parentInfo}This action is irreversible.", "Publish", "Cancel"))
+            string statsPreview = CustomBaseStatsService.FormatPublishPreview(builtPendingVersion, out _);
+            string statsLine = string.IsNullOrWhiteSpace(statsPreview) ? "" : $"\n{statsPreview}\n";
+            if (EditorUtility.DisplayDialog("Confirm Publish", $"This will upload the built version to the server and create a Mixer Git release checkpoint commit.\n\nVersion: {newVersionString} ({newVersionScope})\n{parentInfo}{statsLine}This action is irreversible.", "Publish", "Cancel"))
             {
                 EditorCoroutineUtility.StartCoroutineOwnerless(PublishBuiltVersionCoroutine());
                 RefreshEditorUi();
@@ -1536,7 +1542,7 @@ public partial class CreatorModeModule
         return true;
     }
 
-    private void UpdateSubmissionValidation(MCBCreatorHelpBoxElement versionWarningBox, MCBCreatorHelpBoxElement metadataWarningBox, Button buildButton, Button publishButton)
+    private void UpdateSubmissionValidation(MCBCreatorHelpBoxElement versionWarningBox, MCBCreatorHelpBoxElement metadataWarningBox, MCBCreatorHelpBoxElement pendingStatsBox, Button buildButton, Button publishButton)
     {
         CreatorSubmissionValidation validation = GetCreatorSubmissionValidation();
         SetHelpBoxMessage(versionWarningBox, validation.versionWarning, HelpBoxMessageType.Warning, !validation.isVersionValid);
@@ -1544,6 +1550,14 @@ public partial class CreatorModeModule
         SetHelpBoxMessage(metadataWarningBox, validation.metadataWarning, HelpBoxMessageType.Warning, showMetadataWarning);
 
         bool hasPendingBuild = HasBuiltPendingVersion;
+        if (pendingStatsBox != null)
+        {
+            HelpBoxMessageType boxType = HelpBoxMessageType.Info;
+            string statsPreview = hasPendingBuild
+                ? CustomBaseStatsService.FormatPublishPreview(builtPendingVersion, out boxType)
+                : null;
+            SetHelpBoxMessage(pendingStatsBox, statsPreview, boxType, hasPendingBuild && !string.IsNullOrWhiteSpace(statsPreview));
+        }
         if (buildButton != null)
         {
             // Green while a build is needed, grayed out once the current form state has been built.

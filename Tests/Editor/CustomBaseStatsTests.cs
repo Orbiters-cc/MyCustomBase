@@ -6,6 +6,7 @@ using Newtonsoft.Json;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
+using UnityEngine.UIElements;
 
 public class CustomBaseStatsTests
 {
@@ -630,6 +631,114 @@ public class CustomBaseStatsTests
             OriginalFbxPath = p.OriginalFbxPath
         }).ToList();
         Assert.Throws<InvalidDataException>(() => CustomBaseStatsService.MeasurePatches(badPatches, null, out _));
+    }
+
+    [Test]
+    public void PopulateBuiltVersionStatsSafe_UnavailableOriginalAndFailedCleanupNeverFailBuild()
+    {
+        // 1. Missing original model: must NOT throw, omits stats, explains why in Publish preview.
+        var metadata = new CustomBaseVersion
+        {
+            version = "1.0.0",
+            sourceFiles = new[]
+            {
+                new ModelFileData { id = 1, path = "Assets/DoesNotExist/MissingBase.fbx", hash = new string('a', 64), type = "FBX", role = "SOURCE" }
+            },
+            versionFiles = new[]
+            {
+                new ModelFileData
+                {
+                    path = "01_MissingBase_advancedMesh.bin",
+                    type = "BIN",
+                    role = "PATCH",
+                    transform = NativeMeshPayloadService.TransformName,
+                    sourceModelFileId = 1,
+                    metadata = new Dictionary<string, object>
+                    {
+                        { "sourcePath", "Assets/DoesNotExist/MissingBase.fbx" },
+                        { "sourceHash", new string('a', 64) }
+                    }
+                }
+            }
+        };
+        var missingEntry = new FileManagerService.ModelFilePackageEntry
+        {
+            sourceFbxPath = "Assets/DoesNotExist/MissingBase.fbx",
+            localTargetPath = "Assets/DoesNotExist/MissingBase.fbx",
+            sourceHash = new string('a', 64),
+            useAdvancedMeshReplacement = true
+        };
+
+        Assert.DoesNotThrow(() => CustomBaseStatsService.PopulateBuiltVersionStatsSafe(
+            "Assets/DoesNotExist/staging",
+            metadata,
+            new List<FileManagerService.ModelFilePackageEntry> { missingEntry }));
+        Assert.IsNull(metadata.stats);
+        StringAssert.Contains("MissingBase.fbx", metadata.statsUnavailableReason);
+
+        string preview = CustomBaseStatsService.FormatPublishPreview(metadata, out var msgType);
+        Assert.AreEqual(HelpBoxMessageType.Warning, msgType);
+        StringAssert.Contains("No base stats will be sent", preview);
+        StringAssert.Contains("MissingBase.fbx", preview);
+
+        // 2. Temporary cleanup failure must NOT escape or fail measurement.
+        var origMesh = MakeMesh("Body", quadCount: 6, subMeshCount: 1, blendShapeCount: 2, withNormalDeltas: false);
+        var customMesh = MakeMesh("Body", quadCount: 10, subMeshCount: 1, blendShapeCount: 3, withNormalDeltas: false);
+        var origRoot = MakeModelRoot("Orig", ("Body", origMesh, null));
+        var customRoot = MakeModelRoot("Custom", ("Body", customMesh, null));
+        var bindings = new[] { new ModelFileSmrPathData { avatarPath = "Body", fbxMeshPath = "Body", meshName = "Body", rendererName = "Body" } };
+
+        int cleanupAttempts = 0;
+        CustomBaseStatsService.TempFolderCleanerForTests = path =>
+        {
+            cleanupAttempts++;
+            throw new IOException("Simulated locked temporary folder.");
+        };
+
+        try
+        {
+            Assert.DoesNotThrow(() => CustomBaseStatsService.MeasureModelPair(
+                origRoot, customRoot, bindings, false, null, out var o, out var c, out _));
+            Assert.Greater(cleanupAttempts, 0);
+        }
+        finally
+        {
+            CustomBaseStatsService.TempFolderCleanerForTests = null;
+            // Actually clean up the temp folder our throwing test hook skipped.
+            string tempRoot = MCBUtils.CombineUnityPath(MCBUtils.ASSETS_BASE_FOLDER, "generated", "statsBundleTemp");
+            FileManagerService.DeleteTemporaryImport(tempRoot);
+        }
+    }
+
+    [Test]
+    public void SanitizeForServerBounds_OmitsOutOfRangeDownloadOrStatsWithoutRejectingUpload()
+    {
+        // Out-of-range downloadBytes omits only downloadBytes while keeping counts and RAM.
+        var hugeDownload = CustomBaseStats.FromComparison(
+            new CustomBaseStatValues { blendshapes = 10, polygons = 1000, materials = 2, downloadBytes = 1000000L, ramBytes = 5000000L },
+            new CustomBaseStatValues { blendshapes = 20, polygons = 2000, materials = 3, downloadBytes = CustomBaseStatsService.MaxServerDownloadBytes + 1024L, ramBytes = 8000000L });
+        string reason = null;
+        var sanitized = CustomBaseStatsService.SanitizeForServerBounds(hugeDownload, ref reason);
+        Assert.NotNull(sanitized);
+        Assert.IsFalse(sanitized.original.downloadBytes.HasValue);
+        Assert.IsFalse(sanitized.custom.downloadBytes.HasValue);
+        Assert.IsFalse(sanitized.delta.downloadBytes.HasValue);
+        Assert.AreEqual(2000, sanitized.custom.polygons);
+        Assert.IsNotEmpty(reason);
+
+        string summary = CustomBaseStatsService.FormatCompactSummary(sanitized);
+        StringAssert.Contains("Triangles", summary);
+        StringAssert.Contains("Material slots", summary);
+        StringAssert.Contains("Compressed base meshes omitted", summary);
+        StringAssert.Contains("Loaded mesh memory", summary);
+
+        // Out-of-range required count omits the entire comparison.
+        var hugePolys = CustomBaseStats.FromComparison(
+            new CustomBaseStatValues { blendshapes = 10, polygons = 1000, materials = 2, downloadBytes = 1000L, ramBytes = 5000L },
+            new CustomBaseStatValues { blendshapes = 20, polygons = CustomBaseStatsService.MaxServerPolygons + 1, materials = 3, downloadBytes = 2000L, ramBytes = 8000L });
+        string polyReason = null;
+        Assert.IsNull(CustomBaseStatsService.SanitizeForServerBounds(hugePolys, ref polyReason));
+        Assert.IsNotEmpty(polyReason);
     }
 
     [Test]

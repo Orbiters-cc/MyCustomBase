@@ -9,6 +9,7 @@ using UnityEditor;
 using UnityEditor.Animations;
 using UnityEngine;
 using UnityEngine.Rendering;
+using UnityEngine.UIElements;
 
 /// <summary>
 /// Computes base-only stats comparing the default original base to a custom base version:
@@ -25,10 +26,94 @@ public static class CustomBaseStatsService
     // sub-1e-5 floating-point dust from DCC exports is discarded when Unity packs sparse BlendShapeVertex data.
     private const float BlendShapeDeltaEpsilonSqr = 1e-10f;
 
+    // Must stay aligned with backend/src/services/mcbVersionStatsService.js STAT_BOUNDS so uploads are never rejected.
+    internal const int MaxServerBlendshapes = 50000;
+    internal const int MaxServerPolygons = 50000000;
+    internal const int MaxServerMaterials = 5000;
+    internal const long MaxServerDownloadBytes = 2L * 1024L * 1024L * 1024L;
+    internal const long MaxServerRamBytes = 8L * 1024L * 1024L * 1024L;
+
     // Test seams (null in production).
     internal static Func<string, AssetBundleBuild[], BuildAssetBundleOptions, BuildTarget, AssetBundleManifest> BundleBuilderForTests;
     internal static Func<float, string, bool> ProgressReporterForTests;
     internal static Action<string> TempFolderCleanerForTests;
+
+    /// <summary>
+    /// Validates computed stats against server bounds so an upload is never rejected due to an out-of-range
+    /// local measurement. Out-of-range download size omits only downloadBytes; out-of-range required counts
+    /// or loaded mesh memory omit the entire comparison.
+    /// </summary>
+    internal static CustomBaseStats SanitizeForServerBounds(CustomBaseStats stats, ref string omissionReason)
+    {
+        if (stats?.original == null || stats.custom == null)
+        {
+            return null;
+        }
+
+        if (!RequiredWithinBounds(stats.original) || !RequiredWithinBounds(stats.custom))
+        {
+            omissionReason = "Base stats exceed server bounds and were omitted.";
+            return null;
+        }
+
+        bool downloadOutOfRange =
+            (stats.original.downloadBytes.HasValue && (stats.original.downloadBytes.Value < 0L || stats.original.downloadBytes.Value > MaxServerDownloadBytes)) ||
+            (stats.custom.downloadBytes.HasValue && (stats.custom.downloadBytes.Value < 0L || stats.custom.downloadBytes.Value > MaxServerDownloadBytes));
+
+        if (downloadOutOfRange)
+        {
+            var orig = CloneValues(stats.original);
+            var cust = CloneValues(stats.custom);
+            orig.downloadBytes = null;
+            cust.downloadBytes = null;
+            omissionReason = string.IsNullOrWhiteSpace(omissionReason)
+                ? "Compressed base mesh size exceeds server bounds and was omitted."
+                : omissionReason;
+            return CustomBaseStats.FromComparison(orig, cust, stats.sourceVersionKey);
+        }
+
+        return CustomBaseStats.FromComparison(stats.original, stats.custom, stats.sourceVersionKey);
+    }
+
+    private static bool RequiredWithinBounds(CustomBaseStatValues values)
+    {
+        if (values == null) return false;
+        return values.blendshapes >= 0 && values.blendshapes <= MaxServerBlendshapes &&
+               values.polygons >= 0 && values.polygons <= MaxServerPolygons &&
+               values.materials >= 0 && values.materials <= MaxServerMaterials &&
+               values.ramBytes >= 0L && values.ramBytes <= MaxServerRamBytes;
+    }
+
+    /// <summary>
+    /// Formats the publish preview shown beside the Publish button and in the confirmation dialog,
+    /// explaining either the exact comparison that will be sent or why stats (or download size) are omitted.
+    /// </summary>
+    internal static string FormatPublishPreview(CustomBaseVersion version, out HelpBoxMessageType messageType)
+    {
+        if (version == null)
+        {
+            messageType = HelpBoxMessageType.Info;
+            return null;
+        }
+
+        if (version.stats != null)
+        {
+            string summary = FormatCompactSummary(version.stats);
+            if (!string.IsNullOrWhiteSpace(version.statsUnavailableReason))
+            {
+                messageType = HelpBoxMessageType.Warning;
+                return $"Base stats to send: {summary}\nNote: {version.statsUnavailableReason}";
+            }
+            messageType = HelpBoxMessageType.Info;
+            return $"Base stats to send: {summary}";
+        }
+
+        messageType = HelpBoxMessageType.Warning;
+        string reason = !string.IsNullOrWhiteSpace(version.statsUnavailableReason)
+            ? version.statsUnavailableReason
+            : "Base stats could not be measured for this build.";
+        return $"No base stats will be sent (publishing will proceed without them): {reason}";
+    }
 
     /// <summary>
     /// Computes base-only stats for a freshly built version in <paramref name="stagingFolderUnityPath"/>
@@ -46,15 +131,18 @@ public static class CustomBaseStatsService
 
         try
         {
-            var stats = ComputeForBuiltVersion(stagingFolderUnityPath, metadata, packageEntries, out string downloadOmissionReason);
+            var stats = ComputeForBuiltVersion(stagingFolderUnityPath, metadata, packageEntries, out string omissionReason);
+            stats = SanitizeForServerBounds(stats, ref omissionReason);
             metadata.stats = stats;
             if (stats == null)
             {
-                metadata.statsUnavailableReason = "Base stats could not be measured for this build.";
+                metadata.statsUnavailableReason = !string.IsNullOrWhiteSpace(omissionReason)
+                    ? omissionReason
+                    : "Base stats could not be measured for this build.";
             }
-            else if (!string.IsNullOrWhiteSpace(downloadOmissionReason))
+            else if (!string.IsNullOrWhiteSpace(omissionReason))
             {
-                metadata.statsUnavailableReason = downloadOmissionReason;
+                metadata.statsUnavailableReason = omissionReason;
             }
         }
         catch (Exception ex)
@@ -443,7 +531,8 @@ public static class CustomBaseStatsService
             throw new InvalidOperationException("This version does not contain mesh patches to measure.");
         }
 
-        return MeasurePatches(patches, version.sourceVersionKey, out downloadOmissionReason);
+        var measured = MeasurePatches(patches, version.sourceVersionKey, out downloadOmissionReason);
+        return SanitizeForServerBounds(measured, ref downloadOmissionReason);
     }
 
     /// <summary>

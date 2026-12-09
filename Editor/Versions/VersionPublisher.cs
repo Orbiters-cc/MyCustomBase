@@ -109,9 +109,13 @@ public static class VersionPublisher
         string publishedAssetName = ResolvePublishedAssetName(version, assetName,
             new[] { editor.GetSelectedAsset() }.Concat(McbSession.Live.Select(other => other.GetSelectedAsset())));
         bool checkpoint = UnitGitReleasePublisher.TryPublishReleaseCheckpoint(version, publishedAssetName, out string checkpointMessage);
+        string statsNote = version.stats == null
+            ? "\n\nPublished without base stats" + (string.IsNullOrWhiteSpace(version.statsUnavailableReason) ? "." : ": " + version.statsUnavailableReason)
+            : (!string.IsNullOrWhiteSpace(version.statsUnavailableReason) ? "\n\nBase stats note: " + version.statsUnavailableReason : "");
         if (interactive) EditorUtility.DisplayDialog("Publish successful", (replacedRevision > 0
                 ? "Version " + version.version + " now holds this build. Members who installed it are offered it as a corrected build."
                 : "Version " + version.version + " and all its source variants have been uploaded.") +
+            statsNote +
             (checkpoint ? "\n\nA local release checkpoint was created." : ""), "OK");
     }
 
@@ -229,8 +233,15 @@ public static class VersionPublisher
                     string url = created
                         ? OriginalBaseSupportService.Url(shown.assetId, "/versions/" + Uri.EscapeDataString(shown.version) + "/source-support")
                         : MCBUtils.getApiUrl() + MCBUtils.NEW_VERSION_ENDPOINT;
+                    string statsBoundsNote = part.Metadata.statsUnavailableReason;
+                    var sanitizedStats = CustomBaseStatsService.SanitizeForServerBounds(part.Metadata.stats, ref statsBoundsNote);
                     var metadata = created ? JObject.FromObject(new { originalBaseVersions = part.Metadata.originalBaseVersions }, ServerJson) : JObject.FromObject(part.Metadata, ServerJson);
                     metadata.Remove("statsUnavailableReason");
+                    if (!created)
+                    {
+                        if (sanitizedStats == null) metadata.Remove("stats");
+                        else metadata["stats"] = JToken.FromObject(sanitizedStats, ServerJson);
+                    }
                     if (!created && replacing) metadata["replace"] = true;
                     progress.message = "Uploading " + prefix + " (" + DiskUtils.FormatBytes(bytes) + ")";
                     var response = await network.SubmitNewVersionStreamingAsync(url, editor.authToken, zip,
