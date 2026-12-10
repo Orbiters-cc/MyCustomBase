@@ -1073,4 +1073,44 @@ public class CustomBaseStatsTests
             if (File.Exists(fullPendingDir + ".meta")) File.Delete(fullPendingDir + ".meta");
         }
     }
+
+    // A measurement cut short by an editor crash leaves its temporary meshes and readable model copies in the project:
+    // the next editor start removes them, and nothing else in the generated folder.
+    [Test]
+    public void LeftoversOfAnInterruptedMeasurementAreRemovedAtTheNextStart()
+    {
+        string generated = MCBUtils.CombineUnityPath(MCBUtils.ASSETS_BASE_FOLDER, "generated");
+        string bundleWork = MCBUtils.CombineUnityPath(generated, "statsBundleTemp", "work");
+        string readableCopy = MCBUtils.CombineUnityPath(generated, "statsTemp", Guid.NewGuid().ToString("N"));
+        string keptFolder = MCBUtils.CombineUnityPath(generated, "statsKeep_" + Guid.NewGuid().ToString("N").Substring(0, 8));
+        Directory.CreateDirectory(Path.GetFullPath(bundleWork));
+        Directory.CreateDirectory(Path.GetFullPath(readableCopy));
+        Directory.CreateDirectory(Path.GetFullPath(keptFolder));
+        File.WriteAllText(Path.GetFullPath(bundleWork + "/g1_m0.asset"), "left by a crash");
+        File.WriteAllText(Path.GetFullPath(readableCopy + "/Body.fbx"), "left by a crash");
+        File.WriteAllText(Path.GetFullPath(keptFolder + "/keep.txt"), "creator file");
+        try
+        {
+            CustomBaseStatsService.CleanUpInterruptedMeasurements();
+
+            foreach (string folder in new[] { MCBUtils.CombineUnityPath(generated, "statsBundleTemp"), MCBUtils.CombineUnityPath(generated, "statsTemp") })
+            {
+                Assert.IsFalse(Directory.Exists(Path.GetFullPath(folder)), folder + " was left in the project.");
+                Assert.IsFalse(File.Exists(Path.GetFullPath(folder) + ".meta"), folder + ".meta was left in the project.");
+            }
+            Assert.IsTrue(File.Exists(Path.GetFullPath(keptFolder + "/keep.txt")));
+        }
+        finally
+        {
+            string fullKept = Path.GetFullPath(keptFolder);
+            if (Directory.Exists(fullKept)) Directory.Delete(fullKept, true);
+            if (File.Exists(fullKept + ".meta")) File.Delete(fullKept + ".meta");
+            foreach (string folder in new[] { "statsBundleTemp", "statsTemp" })
+            {
+                string full = Path.GetFullPath(MCBUtils.CombineUnityPath(generated, folder));
+                if (Directory.Exists(full)) Directory.Delete(full, true);
+                if (File.Exists(full + ".meta")) File.Delete(full + ".meta");
+            }
+        }
+    }
 }

@@ -1221,6 +1221,32 @@ public static class CustomBaseStatsService
         }
     }
 
+    private const string InterruptedCleanupKey = "MCB.BaseStats.InterruptedCleanupDone";
+
+    // A measurement cut short by an editor crash leaves its temporary meshes and readable model copies in the project.
+    [InitializeOnLoadMethod]
+    private static void ScheduleInterruptedMeasurementCleanup()
+    {
+        if (SessionState.GetBool(InterruptedCleanupKey, false)) return;
+        SessionState.SetBool(InterruptedCleanupKey, true);
+        EditorApplication.delayCall += CleanUpInterruptedMeasurements;
+    }
+
+    /// <summary>Removes what an interrupted measurement left: only the folders that measuring creates and deletes itself.</summary>
+    internal static void CleanUpInterruptedMeasurements()
+    {
+        foreach (string name in new[] { "statsBundleTemp", "statsTemp" })
+        {
+            string folder = MCBUtils.CombineUnityPath(MCBUtils.ASSETS_BASE_FOLDER, "generated", name);
+            string full = Path.GetFullPath(folder);
+            if (Directory.Exists(full) || File.Exists(full + ".meta"))
+            {
+                SafeDeleteTemporaryImport(folder);
+                if (File.Exists(full + ".meta")) File.Delete(full + ".meta");
+            }
+        }
+    }
+
     private static void EnsureUnityAssetFolder(string unityFolderPath)
     {
         string normalized = MCBUtils.ToUnityPath(unityFolderPath).TrimEnd('/');
