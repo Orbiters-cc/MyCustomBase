@@ -50,6 +50,14 @@ public partial class CreatorModeModule
         creatorRoot.Add(description);
         if (built != null)
         {
+            // Upload publishes from here without the form: what it will send about the base is shown here too.
+            var stats = BuiltStatsNotice(built);
+            if (stats.HasValue)
+            {
+                var box = CreateHelpBox(stats.Value.text, stats.Value.type);
+                box.AddToClassList("mcb-build-success__stats");
+                creatorRoot.Add(box);
+            }
             var upload = CreateSavedBuildUploadButton(built, ReplacedBy(built) != null ? $"Replace version {built.version}" : $"Upload version {built.version}");
             upload.AddToClassList("mcb-build-success__upload");
             creatorRoot.Add(upload);
@@ -82,6 +90,15 @@ public partial class CreatorModeModule
         }
         if (!string.IsNullOrEmpty(session.submitError))
             creatorRoot.Add(CreateHelpBox(session.submitError, HelpBoxMessageType.Error));
+    }
+
+    /// <summary>The base stats a saved build will send, or why it sends none, as the success page shows it.</summary>
+    internal static (string text, HelpBoxMessageType type)? BuiltStatsNotice(CustomBaseVersion built)
+    {
+        string text = CustomBaseStatsService.FormatPublishPreview(built, out var type);
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        // One figure per line: the page is narrower than the form's preview line.
+        return (text.Replace("Base stats to send: ", "Base stats to send:\n").Replace("  |  ", "\n"), type);
     }
 
     // A build with the number of the asset's latest published version replaces it, once the creator confirms.

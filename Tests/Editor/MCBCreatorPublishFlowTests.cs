@@ -3,12 +3,31 @@ using System.Collections.Generic;
 using System.Linq;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
+using UnityEngine.UIElements;
 
 // Creator publish flows: source binding on creation retries, the shared build/publish guard, resume checks against the
 // server's stored settings, version ordering and what the logic package may ship.
 public class MCBCreatorPublishFlowTests
 {
     private static readonly string HashA = new string('a', 64), HashB = new string('b', 64), HashC = new string('c', 64);
+
+    [Test]
+    public void BuildSuccessPageShowsTheBaseStatsTheUploadWillSendOrWhyNone()
+    {
+        var withStats = new CustomBaseVersion { version = "1.0.0", stats = CustomBaseStats.FromComparison(
+            new CustomBaseStatValues { blendshapes = 64, polygons = 42824, materials = 6, downloadBytes = 1273400, ramBytes = 7444680 },
+            new CustomBaseStatValues { blendshapes = 156, polygons = 129464, materials = 6, downloadBytes = 28272851, ramBytes = 105921696 }, "key") };
+        var shown = CreatorModeModule.BuiltStatsNotice(withStats);
+        Assert.That(shown.HasValue, Is.True);
+        StringAssert.Contains("Base stats to send", shown.Value.text);
+        StringAssert.Contains("Triangles 42,824 -> 129,464 (+86,640)\n", shown.Value.text);
+
+        var without = new CustomBaseVersion { version = "1.0.1", statsUnavailableReason = "The original base FBX is missing." };
+        var reason = CreatorModeModule.BuiltStatsNotice(without);
+        Assert.That(reason.HasValue, Is.True);
+        Assert.That(reason.Value.type, Is.EqualTo(HelpBoxMessageType.Warning));
+        StringAssert.Contains("The original base FBX is missing.", reason.Value.text);
+    }
 
     [Test]
     public void CreationRetryBindsOnlyTheRequestedSceneSources()

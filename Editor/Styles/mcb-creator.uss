@@ -1,6 +1,7 @@
 .mcb-build-success__title { font-size: 24px; -unity-font-style: bold; color: rgb(0, 218, 109); margin-top: 18px; margin-bottom: 12px; }
 .mcb-build-success__description { white-space: normal; margin-bottom: 20px; }
 .mcb-build-success__upload { height: 56px; font-size: 17px; margin-bottom: 12px; }
+.mcb-build-success__stats { margin-bottom: 12px; }
 .mcb-build-success__create { height: 36px; margin-bottom: 28px; }
 .mcb-build-success__row { padding: 10px 0; border-bottom-width: 1px; border-bottom-color: rgb(60, 60, 60); align-items: center; }
 .mcb-build-success__version { flex-grow: 1; white-space: normal; margin-right: 12px; }
@@ -259,6 +260,8 @@
 
 .mcb-creator-helpbox__text {
     flex-grow: 1;
+    flex-shrink: 1;
+    flex-basis: 0;
     min-width: 0;
     color: #d1d1d1;
     font-size: 12px;
