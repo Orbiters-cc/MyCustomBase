@@ -23,7 +23,10 @@ public class CustomBaseStatsTests
 
         for (int i = created.Count - 1; i >= 0; i--)
         {
-            if (created[i] != null) UnityEngine.Object.DestroyImmediate(created[i]);
+            if (created[i] != null && !EditorUtility.IsPersistent(created[i]))
+            {
+                UnityEngine.Object.DestroyImmediate(created[i]);
+            }
         }
         created.Clear();
 
@@ -767,6 +770,80 @@ public class CustomBaseStatsTests
         var okServer = NetworkService.ValidateCreatorVersionStatsResponse(new CustomBaseVersion { id = 12, version = "1.0.0", stats = stats, revision = 3 }, stats);
         Assert.IsTrue(okServer.success);
         Assert.NotNull(okServer.version.stats);
+    }
+
+    [Test]
+    public void PersistentSavedAssetMeshesWithNotEditableHideFlags_MeasureCleanlyAndLeaveNoTempArtifacts()
+    {
+        string fixtureDir = "Assets/MCB_StatsPersistentTest_" + Guid.NewGuid().ToString("N").Substring(0, 8);
+        string tempRootUnityPath = MCBUtils.CombineUnityPath(MCBUtils.ASSETS_BASE_FOLDER, "generated", "statsBundleTemp");
+        string tempRootFullPath = Path.GetFullPath(tempRootUnityPath);
+        if (Directory.Exists(tempRootFullPath))
+        {
+            FileManagerService.DeleteTemporaryImport(tempRootUnityPath);
+        }
+
+        try
+        {
+            AssetDatabase.CreateFolder("Assets", Path.GetFileName(fixtureDir));
+            string origAssetPath = fixtureDir + "/OrigPersistent.asset";
+            string customAssetPath = fixtureDir + "/CustomPersistent.asset";
+
+            var origRaw = MakeMesh("Body", quadCount: 16, subMeshCount: 1, blendShapeCount: 3, withNormalDeltas: false);
+            var customRaw = MakeMesh("Body", quadCount: 28, subMeshCount: 2, blendShapeCount: 6, withNormalDeltas: true);
+            AssetDatabase.CreateAsset(origRaw, origAssetPath);
+            AssetDatabase.CreateAsset(customRaw, customAssetPath);
+            created.Remove(origRaw);
+            created.Remove(customRaw);
+            AssetDatabase.SaveAssets();
+            AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
+
+            var origPersistent = AssetDatabase.LoadAssetAtPath<Mesh>(origAssetPath);
+            var customPersistent = AssetDatabase.LoadAssetAtPath<Mesh>(customAssetPath);
+            Assert.NotNull(origPersistent);
+            Assert.NotNull(customPersistent);
+            Assert.IsTrue(EditorUtility.IsPersistent(origPersistent));
+            Assert.IsTrue(EditorUtility.IsPersistent(customPersistent));
+
+            // Simulate read-only imported FBX sub-asset hideFlags.
+            origPersistent.hideFlags = HideFlags.NotEditable;
+            customPersistent.hideFlags = HideFlags.NotEditable;
+
+            var origRoot = MakeModelRoot("OrigPersistentRoot", ("Body", origPersistent, null));
+            var customRoot = MakeModelRoot("CustomPersistentRoot", ("Body", customPersistent, null));
+            var bindings = new[]
+            {
+                new ModelFileSmrPathData { avatarPath = "Body", fbxMeshPath = "Body", meshName = "Body", rendererName = "Body" }
+            };
+
+            string reason;
+            CustomBaseStatsService.MeasureModelPair(
+                origRoot, customRoot, bindings,
+                stripNonDynamicCustomNormals: true,
+                keepDynamicNormalShape: null,
+                out var origStats, out var customStats, out reason);
+
+            Assert.NotNull(origStats, "Expected persistent saved-asset measurement to succeed, got: " + reason);
+            Assert.NotNull(customStats, "Expected persistent saved-asset measurement to succeed, got: " + reason);
+            Assert.IsTrue(origStats.downloadBytes.HasValue, "Expected original measured bundle size.");
+            Assert.IsTrue(customStats.downloadBytes.HasValue, "Expected custom measured bundle size.");
+            Assert.Greater(origStats.downloadBytes.Value, 0L);
+            Assert.Greater(customStats.downloadBytes.Value, origStats.downloadBytes.Value);
+            Assert.IsTrue(EditorUtility.IsPersistent(origPersistent), "Original persistent asset must remain untouched.");
+            Assert.IsTrue(EditorUtility.IsPersistent(customPersistent), "Custom persistent asset must remain untouched.");
+            Assert.IsFalse(Directory.Exists(tempRootFullPath), "Temporary stats bundle folder must be removed.");
+            Assert.IsFalse(File.Exists(tempRootFullPath + ".meta"), "Temporary stats bundle .meta must be removed.");
+        }
+        finally
+        {
+            if (AssetDatabase.IsValidFolder(fixtureDir))
+            {
+                AssetDatabase.DeleteAsset(fixtureDir);
+            }
+            string fullFixtureDir = Path.GetFullPath(fixtureDir);
+            if (Directory.Exists(fullFixtureDir)) Directory.Delete(fullFixtureDir, true);
+            if (File.Exists(fullFixtureDir + ".meta")) File.Delete(fullFixtureDir + ".meta");
+        }
     }
 
     [Test]

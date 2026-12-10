@@ -1012,6 +1012,7 @@ public static class CustomBaseStatsService
     private static Mesh CloneMeshWithStrippedNormals(Mesh source, Func<string, bool> keepDynamicNormalShape)
     {
         var clone = UnityEngine.Object.Instantiate(source);
+        clone.hideFlags = HideFlags.None;
         clone.name = source.name;
         int shapeCount = source.blendShapeCount;
         int n = source.vertexCount;
@@ -1110,7 +1111,7 @@ public static class CustomBaseStatsService
             {
                 SafeDeleteTemporaryImport(tempAssetDir);
             }
-            Directory.CreateDirectory(Path.GetFullPath(tempAssetDir));
+            EnsureUnityAssetFolder(tempAssetDir);
             Directory.CreateDirectory(bundleOutDir);
 
             var builds = new List<AssetBundleBuild>();
@@ -1137,6 +1138,7 @@ public static class CustomBaseStatsService
                         if (sourceMesh == null) continue;
 
                         var clone = UnityEngine.Object.Instantiate(sourceMesh);
+                        clone.hideFlags = HideFlags.None;
                         clone.name = string.IsNullOrEmpty(sourceMesh.name) ? $"Mesh_{g}_{m}" : sourceMesh.name;
                         unpersistedClones.Add(clone);
 
@@ -1245,7 +1247,10 @@ public static class CustomBaseStatsService
             }
             for (int i = 0; i < unpersistedClones.Count; i++)
             {
-                if (unpersistedClones[i] != null) UnityEngine.Object.DestroyImmediate(unpersistedClones[i]);
+                if (unpersistedClones[i] != null && !EditorUtility.IsPersistent(unpersistedClones[i]))
+                {
+                    UnityEngine.Object.DestroyImmediate(unpersistedClones[i]);
+                }
             }
             if (showProgress && ProgressReporterForTests == null)
             {
@@ -1256,6 +1261,24 @@ public static class CustomBaseStatsService
             if (!hadGenerated) TryPruneEmptyAssetFolder(generatedUnityPath);
             if (!hadMcbRoot) TryPruneEmptyAssetFolder(mcbRootUnityPath);
             SafeDeleteFilesystemDirectory(bundleOutDir);
+        }
+    }
+
+    private static void EnsureUnityAssetFolder(string unityFolderPath)
+    {
+        string normalized = MCBUtils.ToUnityPath(unityFolderPath).TrimEnd('/');
+        if (string.IsNullOrWhiteSpace(normalized) || AssetDatabase.IsValidFolder(normalized)) return;
+
+        string[] parts = normalized.Split('/');
+        string current = parts[0];
+        for (int i = 1; i < parts.Length; i++)
+        {
+            string next = current + "/" + parts[i];
+            if (!AssetDatabase.IsValidFolder(next))
+            {
+                AssetDatabase.CreateFolder(current, parts[i]);
+            }
+            current = next;
         }
     }
 
