@@ -423,6 +423,59 @@ public class CustomBaseStatsTests
     }
 
     [Test]
+    public void OriginalIsMeasuredAsShipped_LocalMeshCompressionOrReadWriteMoveNothing()
+    {
+        // The card compares to the default base as members install it. A creator who turned on mesh compression or
+        // turned off Read/Write on their copy of the original FBX must not move its figures (or the delta).
+        string folder = AssetDatabase.GUIDToAssetPath(AssetDatabase.CreateFolder("Assets", "MCB_StatsImportTest_" + Guid.NewGuid().ToString("N").Substring(0, 8)));
+        createdAssetPaths.Add(folder);
+        var body = MakeMesh("Body", quadCount: 40, subMeshCount: 2, blendShapeCount: 3, withNormalDeltas: false);
+        var root = MakeRiggedModelRoot("Base", ("Body", body));
+        string path = folder + "/Base.fbx";
+        var written = Orbiters.Toolkit.Editor.Meshes.FbxExport.Write(Path.GetFullPath(path),
+            new[] { Orbiters.Toolkit.Editor.Meshes.FbxExportMesh.From(root.GetComponentInChildren<SkinnedMeshRenderer>()) }, root.transform);
+        Assert.IsNull(written.Error, "The model was written.");
+        BlenderExportImport.WriteModelMeta(Path.GetFullPath(path));
+        AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+        var importer = (ModelImporter)AssetImporter.GetAtPath(path);
+        importer.isReadable = true;
+        importer.meshCompression = ModelImporterMeshCompression.Off;
+        importer.SaveAndReimport();
+
+        CustomBaseStatsService.ProgressReporterForTests = (p, msg) => false;
+        CustomBaseStatValues Measure()
+        {
+            var model = CustomBaseStatsService.LoadOriginalModelForStats(path, out string temp);
+            try { return CustomBaseStatsService.MeasureMeshList(model.GetComponentsInChildren<SkinnedMeshRenderer>(true).Select(r => r.sharedMesh).ToList()); }
+            finally { CustomBaseStatsService.ReleaseOriginalModelForStats(temp); }
+        }
+
+        var shipped = Measure();
+        Assert.IsTrue(shipped.downloadBytes.HasValue);
+
+        importer.meshCompression = ModelImporterMeshCompression.High;
+        importer.isReadable = false;
+        importer.SaveAndReimport();
+        var tweaked = Measure();
+
+        Assert.AreEqual(shipped.ramBytes, tweaked.ramBytes, "Read/Write off on the creator's copy moved the original's mesh memory.");
+        Assert.AreEqual(shipped.downloadBytes, tweaked.downloadBytes, "Mesh compression on the creator's copy moved the original's compressed size.");
+        Assert.AreEqual(shipped.polygons, tweaked.polygons);
+        Assert.AreEqual(shipped.blendshapes, tweaked.blendshapes);
+
+        // The temporary import is gone, its parent folder with it.
+        string imports = MCBUtils.CombineUnityPath(MCBUtils.ASSETS_BASE_FOLDER, "generated", "originalBaseImports");
+        Assert.IsFalse(Directory.Exists(Path.GetFullPath(imports)) && Directory.EnumerateFileSystemEntries(Path.GetFullPath(imports)).Any(),
+            "A temporary import of the original was left in the project.");
+        Assert.IsFalse(Directory.Exists(Path.GetFullPath(imports)), "An empty originalBaseImports folder was left in the project.");
+
+        // The creator's own settings are left as they set them.
+        importer = (ModelImporter)AssetImporter.GetAtPath(path);
+        Assert.AreEqual(ModelImporterMeshCompression.High, importer.meshCompression);
+        Assert.IsFalse(importer.isReadable);
+    }
+
+    [Test]
     public void SplitTwoRendererRelocatedOriginal_PublishAndBackfillMatchByteForByte()
     {
         string testDir = "Assets/MCB_StatsSplitTest_" + Guid.NewGuid().ToString("N");

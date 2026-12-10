@@ -557,6 +557,29 @@ public static class CustomBaseStatsService
     }
 
     /// <summary>
+    /// The original base as members install it, for its figures: mesh compression off and Read/Write on, as the custom side
+    /// is measured (generated meshes are uncompressed and readable). A creator's local tweak of those two settings on their
+    /// copy of the original would otherwise move the default base's figures and the delta (measured on Novabeast: High
+    /// compression -41% compressed size, Read/Write off -32% mesh memory). The creator's own settings are not changed.
+    /// </summary>
+    internal static GameObject LoadOriginalModelForStats(string fbxUnityPath, out string temporaryFolder) =>
+        FileManagerService.LoadOriginalModel(fbxUnityPath, out temporaryFolder, ShippedMeasurementSettings);
+
+    /// <summary>Deletes a temporary import of <see cref="LoadOriginalModelForStats"/>, and its parent folder once empty.</summary>
+    internal static void ReleaseOriginalModelForStats(string temporaryFolder)
+    {
+        if (string.IsNullOrWhiteSpace(temporaryFolder)) return;
+        SafeDeleteTemporaryImport(temporaryFolder);
+        TryPruneEmptyAssetFolder(Path.GetDirectoryName(temporaryFolder)?.Replace('\\', '/'));
+    }
+
+    internal static string ShippedMeasurementSettings(string metaText)
+    {
+        metaText = System.Text.RegularExpressions.Regex.Replace(metaText, @"(?m)^(\s*meshCompression:\s*)[1-9]\b", "${1}0");
+        return System.Text.RegularExpressions.Regex.Replace(metaText, @"(?m)^(\s*isReadable:\s*)0\b", "${1}1");
+    }
+
+    /// <summary>
     /// Single unified measurement function shared by both version publish and backfill.
     /// Pairs each delivered base renderer 1-to-1 with its verified original renderer (never double-counting
     /// split renderer patches and never falling back to unmatched renderers), materializes generated payload
@@ -606,7 +629,7 @@ public static class CustomBaseStatsService
 
                 if (!loadedOrigModels.TryGetValue(origUnityPath, out var origModel))
                 {
-                    origModel = FileManagerService.LoadOriginalModel(origUnityPath, out string origTemp);
+                    origModel = LoadOriginalModelForStats(origUnityPath, out string origTemp);
                     if (!string.IsNullOrWhiteSpace(origTemp)) origTempFolders.Add(origTemp);
                     if (origModel == null)
                     {
@@ -733,7 +756,7 @@ public static class CustomBaseStatsService
             }
             for (int i = 0; i < origTempFolders.Count; i++)
             {
-                SafeDeleteTemporaryImport(origTempFolders[i]);
+                ReleaseOriginalModelForStats(origTempFolders[i]);
             }
             for (int i = 0; i < tempDiskFiles.Count; i++)
             {

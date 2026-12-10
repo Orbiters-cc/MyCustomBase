@@ -1534,7 +1534,14 @@ public class FileManagerService
     /// settings (scale, rig, humanoid mapping; those kept before a version changed them) under a new GUID, in
     /// <paramref name="temporaryFolder"/>, which the caller deletes with <see cref="DeleteTemporaryImport"/>.
     /// </summary>
-    public static GameObject LoadOriginalModel(string fbxUnityPath, out string temporaryFolder)
+    public static GameObject LoadOriginalModel(string fbxUnityPath, out string temporaryFolder) =>
+        LoadOriginalModel(fbxUnityPath, out temporaryFolder, null);
+
+    /// <summary>
+    /// The original model as first imported: its kept bytes and import settings when MCB kept them. <paramref name="adjustSettings"/>
+    /// may rewrite those settings (the .meta text) for this load only; the creator's own settings never change.
+    /// </summary>
+    public static GameObject LoadOriginalModel(string fbxUnityPath, out string temporaryFolder, Func<string, string> adjustSettings)
     {
         temporaryFolder = null;
         string unityPath = MCBUtils.ToUnityPath(fbxUnityPath);
@@ -1544,7 +1551,9 @@ public class FileManagerService
         string originalBytes = File.Exists(backupPath) && !ContentHash.SameContent(fullPath, backupPath, op) ? backupPath : fullPath;
         string keptSettings = Path.GetFullPath(AvatarDefinitionGenerationService.OriginalImportSettingsPath(unityPath));
         string originalMeta = File.Exists(keptSettings) ? keptSettings : fullPath + ".meta";
-        if (originalBytes == fullPath && originalMeta == fullPath + ".meta")
+        string metaText = File.Exists(originalMeta) ? File.ReadAllText(originalMeta) : null;
+        string adjustedMeta = metaText != null && adjustSettings != null ? adjustSettings(metaText) : metaText;
+        if (originalBytes == fullPath && originalMeta == fullPath + ".meta" && adjustedMeta == metaText)
             return AssetDatabase.LoadAssetAtPath<GameObject>(unityPath);
 
         string folder = MCBUtils.CombineUnityPath(MCBUtils.ASSETS_BASE_FOLDER, "generated", "originalBaseImports", Guid.NewGuid().ToString("N"));
@@ -1552,9 +1561,9 @@ public class FileManagerService
         Directory.CreateDirectory(Path.GetFullPath(folder));
         temporaryFolder = folder;
         WriteVerifiedCopy(originalBytes, Path.GetFullPath(copy), ContentHash.Proof(originalBytes, op), replaceExisting: false, op);
-        if (File.Exists(originalMeta))
+        if (adjustedMeta != null)
             File.WriteAllText(Path.GetFullPath(copy) + ".meta",
-                System.Text.RegularExpressions.Regex.Replace(File.ReadAllText(originalMeta), @"(?m)^guid: [0-9a-f]{32}", "guid: " + GUID.Generate()));
+                System.Text.RegularExpressions.Regex.Replace(adjustedMeta, @"(?m)^guid: [0-9a-f]{32}", "guid: " + GUID.Generate()));
         // Import only this model: a refresh could import unrelated pending assets or reload scripts mid-build.
         AssetDatabase.ImportAsset(copy, ImportAssetOptions.ForceSynchronousImport);
         return AssetDatabase.LoadAssetAtPath<GameObject>(copy);
