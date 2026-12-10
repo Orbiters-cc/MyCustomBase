@@ -773,6 +773,20 @@ public class CustomBaseStatsTests
     }
 
     [Test]
+    public void RefusedStatsSubmitShowsTheServersSentenceOnly_FailuresKeepTheirDetails()
+    {
+        // A refusal (stale revision, bad request) is the server's own sentence, without status code or raw JSON.
+        const string replaced = "This version was replaced. Refresh it before submitting base stats.";
+        Assert.AreEqual(replaced, NetworkService.StatsUpdateError(400, replaced, "{\"error\":\"" + replaced + "\"}"));
+        Assert.AreEqual(replaced, NetworkService.StatsUpdateError(400, "Bad Request", "{\"error\":\"" + replaced + "\"}"));
+
+        // Anything else keeps the status and the body so the problem can be reported.
+        string broken = NetworkService.StatsUpdateError(502, "Bad Gateway", "<html>upstream</html>");
+        StringAssert.Contains("[502]", broken);
+        StringAssert.Contains("upstream", broken);
+    }
+
+    [Test]
     public void PersistentSavedAssetMeshesWithNotEditableHideFlags_MeasureCleanlyAndLeaveNoTempArtifacts()
     {
         string fixtureDir = "Assets/MCB_StatsPersistentTest_" + Guid.NewGuid().ToString("N").Substring(0, 8);

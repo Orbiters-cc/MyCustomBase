@@ -747,13 +747,7 @@ public class NetworkService
         }
         catch (OrbitersHttpException ex)
         {
-            string serverMessage = CreateBodySnippet(ex.Body, 500);
-            string error = $"Stats update failed: [{ex.StatusCode}] {ex.Message}";
-            if (!string.IsNullOrWhiteSpace(serverMessage))
-            {
-                error += $" | {serverMessage}";
-            }
-            return (false, null, error);
+            return (false, null, StatsUpdateError(ex.StatusCode, ex.Message, ex.Body));
         }
         catch (JsonException ex)
         {
@@ -761,6 +755,30 @@ public class NetworkService
         }
 
         return ValidateCreatorVersionStatsResponse(response?.version, stats);
+    }
+
+    /// <summary>
+    /// What the creator reads when a stats submit fails. A refusal (4xx) is the server's own sentence, such as
+    /// "This version was replaced...", without status code or raw JSON; any other failure keeps both for a report.
+    /// </summary>
+    internal static string StatsUpdateError(int statusCode, string message, string body)
+    {
+        if (statusCode >= 400 && statusCode < 500)
+        {
+            string sentence = null;
+            try
+            {
+                var json = string.IsNullOrWhiteSpace(body) ? null : Newtonsoft.Json.Linq.JObject.Parse(body);
+                sentence = json?.Value<string>("error") ?? json?.Value<string>("message");
+            }
+            catch (JsonException) { }
+            if (string.IsNullOrWhiteSpace(sentence)) sentence = message;
+            if (!string.IsNullOrWhiteSpace(sentence)) return sentence.Trim();
+        }
+
+        string error = $"Stats update failed: [{statusCode}] {message}";
+        string serverMessage = CreateBodySnippet(body, 500);
+        return string.IsNullOrWhiteSpace(serverMessage) ? error : $"{error} | {serverMessage}";
     }
 
     internal static object BuildCreatorVersionStatsRequest(CustomBaseStats stats, int revision)
