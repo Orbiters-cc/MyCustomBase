@@ -26,7 +26,7 @@ using UnityEngine;
 /// corrected build): the server keeps the version and its number, swaps its files and settings and raises its revision,
 /// which MCB compares with the revision an avatar installed (VersionRevisions). Only the latest version can be replaced,
 /// and only by the creator's explicit choice. Publishing never rebuilds or
-/// repackages from live project state â€” if the artifact is not intact, the user is
+/// repackages from live project state — if the artifact is not intact, the user is
 /// told to rebuild explicitly.
 /// </summary>
 public static class VersionPublisher
