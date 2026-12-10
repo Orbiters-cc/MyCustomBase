@@ -36,6 +36,27 @@ public static class CustomBaseStatsService
     // Test seams (null in production).
     internal static Func<string, AssetBundleBuild[], BuildAssetBundleOptions, BuildTarget, AssetBundleManifest> BundleBuilderForTests;
     internal static Func<float, string, bool> ProgressReporterForTests;
+
+    /// <summary>Why the compressed sizes are missing when the creator pressed Cancel on "Measuring Base Stats".</summary>
+    internal const string MeasurementCancelledReason = "Compressed mesh size measurement was cancelled.";
+
+    /// <summary>
+    /// Why a base stats backfill must send nothing, or null to send it. Cancel means cancel: the page keeps what it shows.
+    /// A measurement that lost its compressed sizes does not replace stored figures that have them; a version without
+    /// stats still gets the figures that could be measured.
+    /// </summary>
+    internal static string BackfillRefusal(CustomBaseStats computed, string omissionReason, CustomBaseStats stored)
+    {
+        const string kept = "Nothing was sent: the asset page keeps its current figures.";
+        if (omissionReason == MeasurementCancelledReason) return "Measuring was cancelled. " + kept;
+        bool lostDownload = computed?.delta?.downloadBytes == null && stored?.delta?.downloadBytes != null;
+        if (lostDownload)
+        {
+            string why = string.IsNullOrWhiteSpace(omissionReason) ? "The compressed sizes could not be measured." : omissionReason;
+            return why + " " + kept;
+        }
+        return null;
+    }
     internal static Action<string> TempFolderCleanerForTests;
 
     /// <summary>
@@ -1101,7 +1122,7 @@ public static class CustomBaseStatsService
         {
             if (ReportBundleProgress(showProgress, 0.10f, "Preparing temporary base meshes for size measurement..."))
             {
-                failureReason = "Compressed mesh size measurement was cancelled.";
+                failureReason = MeasurementCancelledReason;
                 return false;
             }
 
@@ -1157,7 +1178,7 @@ public static class CustomBaseStatsService
 
             if (ReportBundleProgress(showProgress, 0.45f, "Building temporary mesh-only AssetBundles (LZMA)..."))
             {
-                failureReason = "Compressed mesh size measurement was cancelled.";
+                failureReason = MeasurementCancelledReason;
                 return false;
             }
 
@@ -1177,7 +1198,7 @@ public static class CustomBaseStatsService
 
             if (ReportBundleProgress(showProgress, 0.90f, "Reading measured mesh bundle sizes..."))
             {
-                failureReason = "Compressed mesh size measurement was cancelled.";
+                failureReason = MeasurementCancelledReason;
                 return false;
             }
 
@@ -1245,6 +1266,26 @@ public static class CustomBaseStatsService
                 if (File.Exists(full + ".meta")) File.Delete(full + ".meta");
             }
         }
+        CleanUpStaleStatsBundleFolders(Path.GetTempPath(), DateTime.UtcNow);
+    }
+
+    /// <summary>
+    /// Removes the system temp folders ("mcb_stats_bundle_*") that killed measurements left. A folder written in the last
+    /// 12 hours may belong to another editor measuring right now, so it stays.
+    /// </summary>
+    internal static void CleanUpStaleStatsBundleFolders(string tempRoot, DateTime nowUtc)
+    {
+        try
+        {
+            if (string.IsNullOrEmpty(tempRoot) || !Directory.Exists(tempRoot)) return;
+            foreach (string dir in Directory.GetDirectories(tempRoot, "mcb_stats_bundle_*"))
+            {
+                if (nowUtc - Directory.GetLastWriteTimeUtc(dir) < TimeSpan.FromHours(12)) continue;
+                SafeDeleteFilesystemDirectory(dir);
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 
     private static void EnsureUnityAssetFolder(string unityFolderPath)

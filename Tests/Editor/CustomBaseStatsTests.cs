@@ -372,6 +372,36 @@ public class CustomBaseStatsTests
         Assert.IsNotEmpty(failReason);
     }
 
+    [Test]
+    public void CancelledOrDegradedBackfillSendsNothingAndKeepsTheStoredFigures()
+    {
+        var origMesh = MakeMesh("Body", quadCount: 10, subMeshCount: 2, blendShapeCount: 4, withNormalDeltas: false);
+        var customMesh = MakeMesh("Body", quadCount: 16, subMeshCount: 3, blendShapeCount: 7, withNormalDeltas: false);
+        var origRoot = MakeModelRoot("Orig", ("Body", origMesh, null));
+        var customRoot = MakeModelRoot("Custom", ("Body", customMesh, null));
+        var smrPaths = new[] { new ModelFileSmrPathData { avatarPath = "Body", fbxMeshPath = "Body", meshName = "Body", rendererName = "Body" } };
+
+        CustomBaseStatsService.MeasureModelPair(origRoot, customRoot, smrPaths, false, null, out var fullOrig, out var fullCustom, out _);
+        var stored = CustomBaseStats.FromComparison(fullOrig, fullCustom);
+        Assert.IsTrue(stored.delta.downloadBytes.HasValue);
+
+        // The creator presses Cancel on "Measuring Base Stats": nothing is sent, whatever the page shows now.
+        CustomBaseStatsService.ProgressReporterForTests = (p, msg) => true;
+        CustomBaseStatsService.MeasureModelPair(origRoot, customRoot, smrPaths, false, null, out var cOrig, out var cCustom, out string cancelReason);
+        var cancelled = CustomBaseStats.FromComparison(cOrig, cCustom);
+        StringAssert.Contains("Nothing was sent", CustomBaseStatsService.BackfillRefusal(cancelled, cancelReason, stored));
+        StringAssert.Contains("Nothing was sent", CustomBaseStatsService.BackfillRefusal(cancelled, cancelReason, null));
+
+        // The compressed size failed on its own: complete stored figures are not replaced by poorer ones...
+        string failed = "Unity did not build the measurement bundles.";
+        StringAssert.Contains(failed, CustomBaseStatsService.BackfillRefusal(cancelled, failed, stored));
+        // ...but a version without stats still gets the figures that could be measured.
+        Assert.IsNull(CustomBaseStatsService.BackfillRefusal(cancelled, failed, null));
+
+        // A complete measurement is sent.
+        Assert.IsNull(CustomBaseStatsService.BackfillRefusal(stored, null, stored));
+    }
+
     private GameObject MakeRiggedModelRoot(string name, params (string childName, Mesh mesh)[] parts)
     {
         var root = new GameObject(name);
@@ -1125,6 +1155,39 @@ public class CustomBaseStatsTests
                 if (Directory.Exists(full)) Directory.Delete(full, true);
                 if (File.Exists(full + ".meta")) File.Delete(full + ".meta");
             }
+        }
+    }
+
+    [Test]
+    public void StartupCleanupRemovesStaleStatsBundleFoldersFromTempOnly()
+    {
+        // A killed measurement leaves its LZMA output folder in the system temp folder, outside the project.
+        string root = Path.Combine(Path.GetTempPath(), "mcb-stats-cleanup-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var now = new DateTime(2026, 12, 10, 12, 0, 0, DateTimeKind.Utc);
+            string stale = Path.Combine(root, "mcb_stats_bundle_" + Guid.NewGuid().ToString("N"));
+            string recent = Path.Combine(root, "mcb_stats_bundle_" + Guid.NewGuid().ToString("N"));
+            string other = Path.Combine(root, "someone_else_" + Guid.NewGuid().ToString("N"));
+            foreach (var dir in new[] { stale, recent, other })
+            {
+                Directory.CreateDirectory(dir);
+                File.WriteAllText(Path.Combine(dir, "bundle"), "x");
+                Directory.SetLastWriteTimeUtc(dir, now.AddDays(-2));
+            }
+            // Another editor may be measuring right now: a folder written recently stays.
+            Directory.SetLastWriteTimeUtc(recent, now.AddMinutes(-30));
+
+            CustomBaseStatsService.CleanUpStaleStatsBundleFolders(root, now);
+
+            Assert.IsFalse(Directory.Exists(stale), "A stale stats bundle folder was left in temp.");
+            Assert.IsTrue(Directory.Exists(recent), "A folder another editor may be using was removed.");
+            Assert.IsTrue(Directory.Exists(other), "A folder MCB did not create was removed.");
+        }
+        finally
+        {
+            Directory.Delete(root, true);
         }
     }
 }

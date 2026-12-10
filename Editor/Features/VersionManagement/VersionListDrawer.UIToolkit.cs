@@ -1041,6 +1041,13 @@ public partial class VersionListDrawer
                 return;
             }
 
+            string refusal = CustomBaseStatsService.BackfillRefusal(computed, omissionReason, ver.stats);
+            if (refusal != null)
+            {
+                EditorUtility.DisplayDialog("Base Stats", $"Base stats for v{ver.version} were not submitted.\n{refusal}", "OK");
+                return;
+            }
+
             string token = editor.authToken;
             string url = $"{MCBUtils.getApiUrl("creator")}/assets/{ver.assetId}/versions/{ver.id}";
             var result = await networkService.UpdateCreatorVersionStatsAsync(url, token, computed, ver.Revision);
