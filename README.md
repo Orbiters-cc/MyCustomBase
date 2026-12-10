@@ -1,5 +1,20 @@
 # My Custom Base (MCB) by Enzo
 
+## 1.15.0 — 2026-12-10
+
+- **Base stats: what your custom base costs compared with the original.** When you build a version, MCB measures the
+  original base and yours the same way: download size, mesh memory, triangles, blendshapes and bones. The result
+  page shows the figures before you upload, and the version's page on Orbiters shows them to buyers. Only the base
+  meshes are measured: textures, materials, clothing and accessories on your avatar never count.
+- **The comparison is fair whatever your import settings.** The original is measured with mesh compression off and
+  Read/Write on, so a local setting on the original FBX cannot make your base look lighter or heavier than it is.
+- **Submit base stats** adds the figures to a version you published before, without changing anything else in it.
+  It is refused, with the reason in plain words, if the version changed on Orbiters since your build.
+- **Never a partial or wrong figure.** If a mesh cannot be read or the two models do not match up, MCB publishes the
+  version without stats and says why. Cancelling a measurement sends nothing, and an upload never fails because of
+  stats.
+- Temporary measurement files left behind when Unity closes mid-measurement are removed at the next start.
+
 ## 1.14.9 — 2026-12-08
 
 - **A version installs on an avatar whose armature is in other units** (Rexouium 1.7's alternate Digi prefab has its
