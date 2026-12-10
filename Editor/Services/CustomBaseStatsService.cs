@@ -1092,12 +1092,10 @@ public static class CustomBaseStatsService
         bool hadGenerated = Directory.Exists(Path.GetFullPath(generatedUnityPath));
         bool hadTempRoot = Directory.Exists(Path.GetFullPath(tempRootUnityPath));
 
-        // Deterministic staging path and deterministic per-slot GUIDs ensure identical meshes
-        // always produce byte-for-byte identical LZMA AssetBundles across publish and backfill.
+        // A fixed staging path and fixed asset names: identical meshes give identical bundles on publish and backfill.
         string tempAssetDir = MCBUtils.CombineUnityPath(tempRootUnityPath, "work");
         string bundleOutDir = Path.Combine(Path.GetTempPath(), "mcb_stats_bundle_" + Guid.NewGuid().ToString("N"));
         var unpersistedClones = new List<Mesh>();
-        bool assetEditingStarted = false;
 
         try
         {
@@ -1116,82 +1114,45 @@ public static class CustomBaseStatsService
 
             var builds = new List<AssetBundleBuild>();
             var buildGroupIndices = new List<int>();
-            var createdAssets = new List<(string unityPath, string deterministicGuid)>();
 
-            AssetDatabase.StartAssetEditing();
-            assetEditingStarted = true;
-            try
+            // Only these meshes are written and imported (CreateAsset): never a project refresh, which could import the
+            // creator's other pending files or reload scripts mid-build, and never SaveAssets, which would write their
+            // unsaved assets.
+            for (int g = 0; g < groupCount; g++)
             {
-                for (int g = 0; g < groupCount; g++)
+                var group = groups[g];
+                if (group == null || group.Count == 0)
                 {
-                    var group = groups[g];
-                    if (group == null || group.Count == 0)
-                    {
-                        bundleSizes[g] = 0L;
-                        continue;
-                    }
-
-                    var assetNames = new List<string>(group.Count);
-                    for (int m = 0; m < group.Count; m++)
-                    {
-                        var sourceMesh = group[m];
-                        if (sourceMesh == null) continue;
-
-                        var clone = UnityEngine.Object.Instantiate(sourceMesh);
-                        clone.hideFlags = HideFlags.None;
-                        clone.name = string.IsNullOrEmpty(sourceMesh.name) ? $"Mesh_{g}_{m}" : sourceMesh.name;
-                        unpersistedClones.Add(clone);
-
-                        string assetPath = MCBUtils.CombineUnityPath(tempAssetDir, $"g{g}_m{m}.asset");
-                        AssetDatabase.CreateAsset(clone, assetPath);
-                        unpersistedClones.Remove(clone);
-                        assetNames.Add(assetPath);
-                        // Fixed 32-hex GUID per (group, meshIndex) so bundle CAB hashes are deterministic.
-                        createdAssets.Add((assetPath, $"00000000000040008000{(g & 0xFFFF):x4}{(m & 0xFFFFFFFF):x8}"));
-                    }
-
-                    if (assetNames.Count > 0)
-                    {
-                        builds.Add(new AssetBundleBuild
-                        {
-                            assetBundleName = $"mcb_stats_{g}.ab",
-                            assetNames = assetNames.ToArray()
-                        });
-                        buildGroupIndices.Add(g);
-                    }
+                    bundleSizes[g] = 0L;
+                    continue;
                 }
-            }
-            finally
-            {
-                if (assetEditingStarted)
+
+                var assetNames = new List<string>(group.Count);
+                for (int m = 0; m < group.Count; m++)
                 {
-                    AssetDatabase.StopAssetEditing();
-                    assetEditingStarted = false;
+                    var sourceMesh = group[m];
+                    if (sourceMesh == null) continue;
+
+                    var clone = UnityEngine.Object.Instantiate(sourceMesh);
+                    clone.hideFlags = HideFlags.None;
+                    clone.name = string.IsNullOrEmpty(sourceMesh.name) ? $"Mesh_{g}_{m}" : sourceMesh.name;
+                    unpersistedClones.Add(clone);
+
+                    string assetPath = MCBUtils.CombineUnityPath(tempAssetDir, $"g{g}_m{m}.asset");
+                    AssetDatabase.CreateAsset(clone, assetPath);
+                    unpersistedClones.Remove(clone);
+                    assetNames.Add(assetPath);
                 }
-            }
 
-            AssetDatabase.SaveAssets();
-
-            // Rewrite each temporary mesh's .meta GUID to its deterministic slot GUID and reimport once.
-            bool rewroteMeta = false;
-            foreach (var item in createdAssets)
-            {
-                string metaPath = Path.GetFullPath(item.unityPath) + ".meta";
-                if (!File.Exists(metaPath)) continue;
-                string metaText = File.ReadAllText(metaPath);
-                string updated = System.Text.RegularExpressions.Regex.Replace(
-                    metaText,
-                    @"(?m)^guid: [0-9a-f]{32}",
-                    "guid: " + item.deterministicGuid);
-                if (!string.Equals(updated, metaText, StringComparison.Ordinal))
+                if (assetNames.Count > 0)
                 {
-                    File.WriteAllText(metaPath, updated);
-                    rewroteMeta = true;
+                    builds.Add(new AssetBundleBuild
+                    {
+                        assetBundleName = $"mcb_stats_{g}.ab",
+                        assetNames = assetNames.ToArray()
+                    });
+                    buildGroupIndices.Add(g);
                 }
-            }
-            if (rewroteMeta)
-            {
-                AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
             }
 
             if (ReportBundleProgress(showProgress, 0.45f, "Building temporary mesh-only AssetBundles (LZMA)..."))
@@ -1241,10 +1202,6 @@ public static class CustomBaseStatsService
         }
         finally
         {
-            if (assetEditingStarted)
-            {
-                try { AssetDatabase.StopAssetEditing(); } catch { }
-            }
             for (int i = 0; i < unpersistedClones.Count; i++)
             {
                 if (unpersistedClones[i] != null && !EditorUtility.IsPersistent(unpersistedClones[i]))

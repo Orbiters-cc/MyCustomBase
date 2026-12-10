@@ -1019,4 +1019,58 @@ public class CustomBaseStatsTests
         Assert.AreEqual(3400000L, roundTrip.stats.delta.downloadBytes);
         Assert.AreEqual(15100000L, roundTrip.stats.delta.ramBytes);
     }
+
+    // Preparing the measurement only adds and removes its own temporary meshes: it never refreshes the project (which
+    // imports the creator's other pending files and can reload scripts mid-build) and never saves their unsaved assets.
+    // Unity's BuildAssetBundles itself refreshes and saves before building, so the bundle build is stubbed here.
+    [Test]
+    public void MeasuringBundleSizesLeavesTheRestOfTheProjectAlone()
+    {
+        string fixtureDir = "Assets/MCB_StatsUntouched_" + Guid.NewGuid().ToString("N").Substring(0, 8);
+        string fullFixtureDir = Path.GetFullPath(fixtureDir);
+        string pendingDir = fixtureDir + "_pending";
+        string fullPendingDir = Path.GetFullPath(pendingDir);
+        try
+        {
+            AssetDatabase.CreateFolder("Assets", Path.GetFileName(fixtureDir));
+            string materialPath = fixtureDir + "/Unsaved.mat";
+            var material = new Material(Shader.Find("Standard")) { color = Color.red };
+            AssetDatabase.CreateAsset(material, materialPath);
+            AssetDatabase.SaveAssets();
+            string savedMaterialText = File.ReadAllText(Path.GetFullPath(materialPath));
+            material.color = Color.green;
+            EditorUtility.SetDirty(material);
+
+            // A file the creator wrote outside Unity and that Unity has not imported yet.
+            Directory.CreateDirectory(fullPendingDir);
+            File.WriteAllText(Path.Combine(fullPendingDir, "pending.txt"), "not imported");
+
+            var mesh = MakeMesh("Body", quadCount: 12, subMeshCount: 1, blendShapeCount: 2, withNormalDeltas: false);
+            string[] builtAssets = null;
+            CustomBaseStatsService.BundleBuilderForTests = (outDir, builds, options, target) =>
+            {
+                builtAssets = builds.SelectMany(b => b.assetNames).ToArray();
+                return null;
+            };
+            bool measured = CustomBaseStatsService.TryMeasureMeshBundles(new IReadOnlyList<Mesh>[] { new[] { mesh } },
+                out long[] sizes, out string reason, showProgress: false);
+
+            Assert.IsFalse(measured);
+            Assert.AreEqual(1, builtAssets?.Length, "The mesh was not handed to the bundle build.");
+            Assert.IsNull(AssetDatabase.LoadMainAssetAtPath(builtAssets[0]), "The temporary mesh was left in the project.");
+            Assert.IsFalse(File.Exists(Path.GetFullPath(builtAssets[0])), "The temporary mesh file was left in the project.");
+            Assert.IsEmpty(AssetDatabase.AssetPathToGUID(pendingDir + "/pending.txt", AssetPathToGUIDOptions.OnlyExistingAssets), "A pending file of the project was imported.");
+            Assert.IsFalse(File.Exists(fullPendingDir + ".meta"), "A pending folder of the project was imported.");
+            Assert.AreEqual(savedMaterialText, File.ReadAllText(Path.GetFullPath(materialPath)), "An unsaved asset of the project was saved.");
+        }
+        finally
+        {
+            if (AssetDatabase.IsValidFolder(fixtureDir)) AssetDatabase.DeleteAsset(fixtureDir);
+            if (Directory.Exists(fullFixtureDir)) Directory.Delete(fullFixtureDir, true);
+            if (File.Exists(fullFixtureDir + ".meta")) File.Delete(fullFixtureDir + ".meta");
+            if (AssetDatabase.IsValidFolder(pendingDir)) AssetDatabase.DeleteAsset(pendingDir);
+            if (Directory.Exists(fullPendingDir)) Directory.Delete(fullPendingDir, true);
+            if (File.Exists(fullPendingDir + ".meta")) File.Delete(fullPendingDir + ".meta");
+        }
+    }
 }
