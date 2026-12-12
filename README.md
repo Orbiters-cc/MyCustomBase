@@ -1,5 +1,23 @@
 # My Custom Base (MCB) by Enzo
 
+## 1.15.2 — 2026-12-12
+
+- **Custom veins switch off everywhere.** Switching custom veins off now takes them off every material of the body
+  (bodies with several materials, such as Rexouium, kept them on some), and each material keeps its own normal map and
+  any feature you switched on since the install.
+- **Custom veins show on Poiyomi Toon 8 and 9.** On a locked material (Poiyomi's Lock In), where veins can't show, MCB
+  says so and offers **Unlock and re-apply**.
+- **Your avatar's rig is checked before an install and before each build.** When the version's logic follows bones
+  your rig doesn't have (a rig not set to Humanoid, a renamed bone), MCB says what to change instead of stopping with
+  VRCFury's error. Rigs VRCFury handles on its own, such as one without a Chest bone, still build.
+- **Objects left by UltiPaw next to MCB's own** no longer stop VRCFury's build: they are left out of builds, and MCB's
+  window has a card to remove them (inside the avatar's prefab, they are switched off and left out instead).
+- **A base model moved to another folder is found again** by its name and content. When it is really missing, MCB says
+  so once, with how to get it back, instead of at every refresh.
+- After installing another version, warnings about the previous version's body no longer stay in the window.
+- Fixed: setting sliders to their default values when fewer values were saved than sliders, the armature debug view's
+  material, warnings about the body renderer at every install, and an error when no base model was found.
+
 ## 1.15.1 — 2026-12-12
 
 - **Your face tracking after installing a version.** When the version's body does not have the blendshapes your face
