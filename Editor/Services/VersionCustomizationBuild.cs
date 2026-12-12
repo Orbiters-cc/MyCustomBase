@@ -364,6 +364,8 @@ internal static class McbBuildSteps
             case nameof(VersionCustomizationBuild.Survey): doing = "reading the animations VRCFury built"; break;
             case nameof(VersionCustomizationBuild.Lock): doing = "locking the version's modes (genre, body modifications)"; retry = "pick the modes again in MCB, then build again"; break;
             case nameof(VersionCustomizationBuild.Apply): doing = "finishing the custom base (twist bones, unused blendshapes, physics)"; break;
+            case nameof(McbAvatarChecks.CheckRig): doing = "checking your avatar's rig for the version's logic"; retry = "build again once the rig is fixed"; break;
+            case nameof(McbAvatarChecks.LeaveOutUltiPawLeftovers): doing = "leaving UltiPaw's old objects out of the build"; retry = "remove them in MCB's window, then build again"; break;
             default: doing = what; break;
         }
         string cause = ex.GetBaseException().Message?.Trim() ?? "";

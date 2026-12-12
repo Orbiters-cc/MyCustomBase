@@ -1,5 +1,6 @@
 #if UNITY_EDITOR
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using UnityEditor;
 using UnityEngine;
@@ -67,20 +68,31 @@ public partial class BlendshapeDrawer
 
     private void ApplyDefaultBlendshapeValues(SkinnedMeshRenderer[] renderers, SerializedProperty values, CustomBlendshapeEntry[] blendshapeEntries)
     {
-        for (int i = 0; i < blendshapeEntries.Length; i++)
+        WriteDefaultValues(values, blendshapeEntries, (name, value) => MCBReFitIntegration.ApplyBlendShapeWeightWithTransferredReFit(
+            editor.customBaseTarget,
+            renderers,
+            name,
+            value));
+        EditorUtility.SetDirty(editor.customBaseTarget);
+    }
+
+    /// <summary>
+    /// Sets each slider to its default: on the avatar (<paramref name="apply"/>) and in the saved values. The saved values
+    /// may have fewer entries than the version's sliders (a version with more sliders, a button pressed after the
+    /// inspector was rebuilt): they are grown first, and entries without a name are passed over.
+    /// </summary>
+    internal static void WriteDefaultValues(SerializedProperty values, IReadOnlyList<CustomBlendshapeEntry> entries, Func<string, float, bool> apply)
+    {
+        if (entries == null) return;
+        if (values != null) SyncBlendshapeValueArray(values, entries.Count);
+        for (int i = 0; i < entries.Count; i++)
         {
-            var entry = blendshapeEntries[i];
+            var entry = entries[i];
+            if (entry == null || string.IsNullOrEmpty(entry.name)) continue;
             float defaultValue = ParseDefaultValue(entry.defaultValue);
-            bool applied = MCBReFitIntegration.ApplyBlendShapeWeightWithTransferredReFit(
-                editor.customBaseTarget,
-                renderers,
-                entry.name,
-                defaultValue);
-            if (!applied) continue;
+            if (!apply(entry.name, defaultValue) || values == null || i >= values.arraySize) continue;
             values.GetArrayElementAtIndex(i).floatValue = defaultValue;
         }
-
-        EditorUtility.SetDirty(editor.customBaseTarget);
     }
 
     private SkinnedMeshRenderer[] GetTargetBlendshapeRenderers(Transform root)

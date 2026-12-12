@@ -404,6 +404,22 @@ public class MCBEditor : UnityEditor.Editor
             hasContent = true;
         }
 
+        // UltiPaw's objects next to MCB's own stop VRCFury's build: builds leave them out, and this says so with a way to tidy.
+        var leftovers = customBaseTarget != null ? McbAvatarChecks.UltiPawLeftovers(AvatarPaths.Root(customBaseTarget)) : new List<GameObject>();
+        if (leftovers.Count > 0)
+        {
+            var notice = CreateStatusMessage("Left over from UltiPaw", McbAvatarChecks.LeftoversNotice(leftovers), HelpBoxMessageType.Warning);
+            var remove = AvatarOptionsModule.CreateOptionButton("Remove the old objects", () =>
+            {
+                McbAvatarChecks.RemoveUltiPawLeftovers(AvatarPaths.Root(customBaseTarget));
+                RefreshStatusMessagesUIToolkit();
+            });
+            remove.AddToClassList("mcb-status-message__action");
+            notice.Q(className: "mcb-avatar-helpbox__content")?.Add(remove);
+            statusHost.Add(notice);
+            hasContent = true;
+        }
+
         if (hasMajorUpdateLockout)
         {
             var status = MCBPackageVersionService.CurrentStatus;

@@ -9,6 +9,9 @@ public static class ArmatureMeshGenerator
 {
     public enum MeshType { Pyramid, Tapered, Box }
 
+    /// <summary>The armature debug view's material, in the package's debug folder with the debug prefab.</summary>
+    public const string DebugMaterialPath = MCBUtils.PACKAGE_BASE_FOLDER + "/debug/ArmatureDebugMaterial.mat";
+
     public static void Generate(GameObject avatarRoot, MeshType meshType, float baseThickness = 0.05f)
     {
         if (avatarRoot == null)
@@ -118,7 +121,7 @@ public static class ArmatureMeshGenerator
         smr.rootBone = rootBone;
 
         // Load the custom material
-        string materialPath = Path.Combine(MCBUtils.PACKAGE_BASE_FOLDER, "ArmatureDebugMaterial.mat");
+        string materialPath = DebugMaterialPath;
         Material debugMaterial = AssetDatabase.LoadAssetAtPath<Material>(materialPath);
         
         if (debugMaterial == null)

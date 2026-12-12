@@ -1,0 +1,250 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using NUnit.Framework;
+using UnityEditor;
+using UnityEngine;
+using Object = UnityEngine.Object;
+
+/// <summary>
+/// What MCB now says and does for causes found in Orbiters' issue reports (December 2026): slider defaults with fewer
+/// saved values than sliders, a rig the version's logic cannot follow, UltiPaw's objects next to MCB's, a material that
+/// cannot take veins, a base model that is not the original.
+/// </summary>
+public sealed class ProductionIssueFixTests
+{
+    private const string Folder = "Assets/McbIssueTests";
+    private readonly List<Object> owned = new List<Object>();
+
+    [SetUp] public void Begin()
+    {
+        if (!AssetDatabase.IsValidFolder(Folder)) AssetDatabase.CreateFolder("Assets", "McbIssueTests");
+    }
+
+    [TearDown] public void End()
+    {
+        foreach (var o in owned) if (o != null) Object.DestroyImmediate(o);
+        owned.Clear();
+        AssetDatabase.DeleteAsset(Folder);
+    }
+
+    private T Own<T>(T o) where T : Object { owned.Add(o); return o; }
+
+    // ---- 4. "Set to Default Values" with fewer saved values than sliders (NullReference / out of bounds) ----
+
+    [Test] public void DefaultValuesGrowTheSavedValuesAndPassOverEmptyEntries()
+    {
+        var owner = Own(new GameObject("Avatar")).AddComponent<MyCustomBase>();
+        var serialized = new SerializedObject(owner);
+        var values = serialized.FindProperty("blendShapeValues");
+        values.arraySize = 1;
+        var entries = new[]
+        {
+            new CustomBlendshapeEntry { name = "Muscles", defaultValue = "40" },
+            null,
+            new CustomBlendshapeEntry { name = "Chest", defaultValue = "12.5" },
+        };
+        var applied = new List<string>();
+
+        BlendshapeDrawer.WriteDefaultValues(values, entries, (name, value) => { applied.Add(name + "=" + value); return true; });
+
+        Assert.AreEqual(3, values.arraySize);
+        Assert.AreEqual(40f, values.GetArrayElementAtIndex(0).floatValue);
+        Assert.AreEqual(12.5f, values.GetArrayElementAtIndex(2).floatValue);
+        CollectionAssert.AreEqual(new[] { "Muscles=40", "Chest=12.5" }, applied);
+        Assert.DoesNotThrow(() => BlendshapeDrawer.WriteDefaultValues(null, entries, (name, value) => true));
+    }
+
+    // ---- 7. A rig the version's logic cannot follow (raw VRCFury "Chest bone ... not humanoid") ----
+
+    private GameObject Avatar(bool humanoid, bool chest)
+    {
+        var root = Own(new GameObject("Avatar"));
+        var bones = new Dictionary<string, Transform>();
+        void Add(string bone, string parent, Vector3 position)
+        {
+            var t = new GameObject(bone).transform;
+            t.SetParent(parent == null ? root.transform : bones[parent], false);
+            t.localPosition = position;
+            bones[bone] = t;
+        }
+        Add("Armature", null, Vector3.zero);
+        Add("Hips", "Armature", new Vector3(0, 1, 0)); Add("Spine", "Hips", new Vector3(0, .1f, 0)); Add("Chest", "Spine", new Vector3(0, .15f, 0));
+        Add("Neck", "Chest", new Vector3(0, .24f, 0)); Add("Head", "Neck", new Vector3(0, .08f, 0));
+        foreach (var side in new[] { "L", "R" })
+        {
+            float x = side == "L" ? -1 : 1;
+            Add("Shoulder" + side, "Chest", new Vector3(.05f * x, .15f, 0));
+            Add("UpperArm" + side, "Shoulder" + side, new Vector3(.1f * x, 0, 0)); Add("LowerArm" + side, "UpperArm" + side, new Vector3(.25f * x, 0, 0));
+            Add("Hand" + side, "LowerArm" + side, new Vector3(.25f * x, 0, 0));
+            Add("UpperLeg" + side, "Hips", new Vector3(.1f * x, -.05f, 0)); Add("LowerLeg" + side, "UpperLeg" + side, new Vector3(0, -.45f, 0));
+            Add("Foot" + side, "LowerLeg" + side, new Vector3(0, -.45f, 0));
+        }
+        var animator = root.AddComponent<Animator>();
+        if (!humanoid) return root;
+        var map = new Dictionary<string, string>
+        {
+            ["Hips"] = "Hips", ["Spine"] = "Spine", ["Neck"] = "Neck", ["Head"] = "Head",
+            ["LeftUpperArm"] = "UpperArmL", ["LeftLowerArm"] = "LowerArmL", ["LeftHand"] = "HandL",
+            ["RightUpperArm"] = "UpperArmR", ["RightLowerArm"] = "LowerArmR", ["RightHand"] = "HandR",
+            ["LeftUpperLeg"] = "UpperLegL", ["LeftLowerLeg"] = "LowerLegL", ["LeftFoot"] = "FootL",
+            ["RightUpperLeg"] = "UpperLegR", ["RightLowerLeg"] = "LowerLegR", ["RightFoot"] = "FootR",
+        };
+        if (chest) map["Chest"] = "Chest";
+        var description = new HumanDescription
+        {
+            human = map.Select(pair => new HumanBone { humanName = pair.Key, boneName = pair.Value, limit = new HumanLimit { useDefaultValues = true } }).ToArray(),
+            skeleton = root.GetComponentsInChildren<Transform>(true).Select(t => new SkeletonBone { name = t.name, position = t.localPosition, rotation = t.localRotation, scale = t.localScale }).ToArray(),
+            upperArmTwist = .5f, lowerArmTwist = .5f, upperLegTwist = .5f, lowerLegTwist = .5f, armStretch = .05f, legStretch = .05f,
+        };
+        animator.avatar = Own(AvatarBuilder.BuildHumanAvatar(root, description));
+        Assert.IsTrue(animator.avatar.isHuman);
+        return root;
+    }
+
+    // A version logic as UltiPaw's were made: a "Target Bones/chest" proxy linked to the avatar's humanoid Chest.
+    private Transform Logic(Transform avatar, string name, bool humanoidLink, string path = "Armature/Hips/Spine/Chest")
+    {
+        var logic = new GameObject(name).transform; logic.SetParent(avatar, false);
+        var targets = new GameObject(MCBLogicPrefabService.TargetBonesName).transform; targets.SetParent(logic, false);
+        var proxy = new GameObject("chest"); proxy.transform.SetParent(targets, false);
+        var component = VRCFuryService.Instance.AddArmatureLink(proxy, path);
+        if (component == null) Assert.Ignore("VRCFury is not in this project.");
+        if (humanoidLink)
+        {
+            var content = component.GetType().GetField("content").GetValue(component);
+            var link = ((System.Collections.IList)content.GetType().GetField("linkTo").GetValue(content))[0];
+            link.GetType().GetField("useBone").SetValue(link, true);
+            link.GetType().GetField("bone").SetValue(link, HumanBodyBones.Chest);
+        }
+        return logic;
+    }
+
+    [Test] public void ARigThatIsNotHumanoidIsSaidBeforeTheBuildStops()
+    {
+        var avatar = Avatar(humanoid: false, chest: true);
+        var logic = Logic(avatar.transform, McbAvatarChecks.OldLogicName, humanoidLink: true);
+
+        var problems = McbAvatarChecks.RigProblems(avatar.transform, logic);
+
+        Assert.AreEqual(1, problems.Count);
+        StringAssert.Contains("not set to Humanoid", problems[0]);
+        StringAssert.Contains("Rig > Animation Type to Humanoid", problems[0]);
+        var thrown = Assert.Throws<InvalidOperationException>(() => McbAvatarChecks.CheckRig(avatar));
+        StringAssert.Contains("Chest", thrown.Message);
+        StringAssert.Contains("checking your avatar's rig", McbBuildSteps.Failure(nameof(McbAvatarChecks.CheckRig), thrown));
+    }
+
+    [Test] public void AHumanoidWithoutAChestIsSaidWithWhatToMap()
+    {
+        var avatar = Avatar(humanoid: true, chest: false);
+        var logic = Logic(avatar.transform, MCBLogicPrefabService.LogicRootName, humanoidLink: true);
+
+        var problems = McbAvatarChecks.RigProblems(avatar.transform, logic);
+
+        Assert.AreEqual(1, problems.Count);
+        StringAssert.Contains("has no Chest bone", problems[0]);
+        StringAssert.Contains("Rig > Configure", problems[0]);
+    }
+
+    [Test] public void ARigWithTheBonesTheLogicFollowsPasses()
+    {
+        var humanoid = Avatar(humanoid: true, chest: true);
+        CollectionAssert.IsEmpty(McbAvatarChecks.RigProblems(humanoid.transform, Logic(humanoid.transform, MCBLogicPrefabService.LogicRootName, humanoidLink: true)));
+        Assert.DoesNotThrow(() => McbAvatarChecks.CheckRig(humanoid));
+
+        // MCB's own logic follows bone paths: a Generic rig that has them is fine.
+        var generic = Avatar(humanoid: false, chest: true);
+        CollectionAssert.IsEmpty(McbAvatarChecks.RigProblems(generic.transform, Logic(generic.transform, MCBLogicPrefabService.LogicRootName, humanoidLink: false)));
+    }
+
+    [Test] public void ABonePathTheAvatarLacksIsNamed()
+    {
+        var avatar = Avatar(humanoid: false, chest: true);
+        var logic = Logic(avatar.transform, MCBLogicPrefabService.LogicRootName, humanoidLink: false, path: "Armature/Hips/Spine/ChestUp");
+
+        var problems = McbAvatarChecks.RigProblems(avatar.transform, logic);
+
+        Assert.AreEqual(1, problems.Count);
+        StringAssert.Contains("'Armature/Hips/Spine/ChestUp'", problems[0]);
+    }
+
+    // ---- 8. UltiPaw's objects next to MCB's ("ultipaw sliders" + "mcb sliders": VRCFury refuses the upload) ----
+
+    private static GameObject Child(GameObject parent, string name)
+    {
+        var child = new GameObject(name); child.transform.SetParent(parent.transform, false); return child;
+    }
+
+    [Test] public void UltiPawObjectsNextToMcbsOwnAreLeftOutOfTheBuildAndSaid()
+    {
+        var avatar = Own(new GameObject("Avatar"));
+        Child(avatar, "ultipaw sliders"); Child(avatar, VRCFuryService.SLIDERS_GAMEOBJECT_NAME);
+        Child(avatar, "ultipaw logic"); Child(avatar, MCBLogicPrefabService.LogicRootName);
+        var said = new List<string>();
+        void Listen(string message, string stack, LogType type) { if (type == LogType.Warning) said.Add(message); }
+        int level = MCBLogger.IssueMinLevel;
+        MCBLogger.IssueMinLevel = 1;
+        MCBLogger.IssueLogged += Listen;
+        try { McbAvatarChecks.LeaveOutUltiPawLeftovers(avatar); }
+        finally { MCBLogger.IssueLogged -= Listen; MCBLogger.IssueMinLevel = level; }
+
+        CollectionAssert.AreEquivalent(new[] { VRCFuryService.SLIDERS_GAMEOBJECT_NAME, MCBLogicPrefabService.LogicRootName },
+            avatar.transform.Cast<Transform>().Select(t => t.name).ToArray());
+        Assert.AreEqual(1, said.Count);
+        StringAssert.Contains("“ultipaw logic” and “ultipaw sliders”", said[0]);
+    }
+
+    [Test] public void AnUltiPawInstallWithoutMcbsOwnIsLeftAlone()
+    {
+        var avatar = Own(new GameObject("Avatar"));
+        Child(avatar, "ultipaw sliders"); Child(avatar, "ultipaw logic");
+
+        CollectionAssert.IsEmpty(McbAvatarChecks.UltiPawLeftovers(avatar.transform), "Still the avatar's install: nothing to leave out.");
+        Assert.AreEqual(2, McbAvatarChecks.UltiPawLeftovers(avatar.transform, all: true).Count, "An install that brings MCB's own replaces them.");
+    }
+
+    [Test] public void TheWindowsRemoveButtonTakesThemOffWithUndo()
+    {
+        var avatar = Own(new GameObject("Avatar"));
+        Child(avatar, "UltiPaw Sliders"); Child(avatar, VRCFuryService.SLIDERS_GAMEOBJECT_NAME);
+        var leftovers = McbAvatarChecks.UltiPawLeftovers(avatar.transform);
+        StringAssert.Contains("from UltiPaw, MCB's earlier version", McbAvatarChecks.LeftoversNotice(leftovers));
+
+        Undo.IncrementCurrentGroup();
+        Assert.AreEqual(1, McbAvatarChecks.RemoveUltiPawLeftovers(avatar.transform));
+        Assert.IsNull(avatar.transform.Find("UltiPaw Sliders"));
+        Undo.PerformUndo();
+        Assert.IsNotNull(avatar.transform.Find("UltiPaw Sliders"), "Undo brings it back.");
+    }
+
+    // ---- 3. What MCB's window says when a material cannot take veins ----
+
+    [Test] public void ALockedMaterialSaysToUnlock()
+    {
+        ProductionIssueRegressionTests.TestShader(ProductionIssueRegressionTests.PoiyomiLike, "poiyomi-like.shader");
+        var locked = new Material(ProductionIssueRegressionTests.TestShader(ProductionIssueRegressionTests.LockedPoiyomiLike, "poiyomi-like-locked.shader")) { name = "Body" };
+        locked.SetOverrideTag("OriginalShader", ProductionIssueRegressionTests.PoiyomiLike);
+        Own(locked);
+        var service = new MaterialService(Own(new GameObject("Avatar")).transform);
+
+        StringAssert.Contains("is locked", service.WhyNoVeins(locked));
+        StringAssert.Contains("Unlock and re-apply", service.WhyNoVeins(locked));
+        var unlocked = Own(new Material(Shader.Find(ProductionIssueRegressionTests.PoiyomiLike)));
+        Assert.IsNull(service.WhyNoVeins(unlocked));
+        var other = Own(new Material(Shader.Find("Unlit/Color")) { name = "Hair" });
+        StringAssert.Contains("cannot put veins on", service.WhyNoVeins(other));
+    }
+
+    // ---- 2. A base model that is not the original, and no copy of it ----
+
+    [Test] public void TheMissingOriginalMessageNamesTheFilesAndWhatToDo()
+    {
+        string message = VersionActions.MissingOriginalModelMessage("Assets/Creator/Novabeast.FBX", "Assets/Mine/Novabeast.FBX");
+
+        StringAssert.Contains("'Novabeast.FBX'", message);
+        StringAssert.Contains("Import the base's original package from its creator", message);
+        StringAssert.DoesNotContain(".originalbase", message);
+        StringAssert.DoesNotContain("Apply failed", message);
+    }
+}

@@ -75,6 +75,14 @@ public class AsyncVersionService
         string fbxPath, string authToken, int assetId, bool useCache = true, string sourceVersionKey = null)
     {
         var request = new VersionFetchRequest(fbxPath, authToken, assetId, sourceVersionKey);
+        // No base model detected yet (the avatar's renderers carry no model file): nothing to hash, nothing to ask.
+        if (string.IsNullOrWhiteSpace(fbxPath))
+        {
+            const string noModel = "MCB found no base model (FBX) for this avatar in the project, so it cannot list the versions for it.";
+            MCBLogger.Log("[AsyncVersionService] Versions not fetched: no base model path.");
+            taskManager.ExecuteOnMainThread(() => OnVersionFetchError?.Invoke(request, noModel));
+            return (new List<CustomBaseVersion>(), null, noModel);
+        }
         // Fast path: if we can resolve the base hash from cache and versions are cached, avoid creating any task
         if (useCache)
         {

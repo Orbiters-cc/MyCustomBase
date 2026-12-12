@@ -251,6 +251,10 @@ public partial class VersionActions
             MCBVersionDelivery.ApplyLocalDelivery(version);
             var logic = fileManagerService.PrepareLogicPrefabCoroutine(MCBUtils.GetLogicPackagePath(version));
             while (logic.MoveNext()) yield return logic.Current;
+            // Before anything changes: a rig the version's logic cannot follow would install fine and stop every build.
+            var logicPrefab = FileManagerService.PreparedLogicPrefab(MCBUtils.GetLogicPackagePath(version));
+            var rig = logicPrefab != null ? McbAvatarChecks.RigProblems(AvatarPaths.Root(session.customBaseTarget), logicPrefab.transform) : new List<string>();
+            if (rig.Count > 0) throw new InvalidOperationException(string.Join(" ", rig));
             foreach (var patch in version.versionFiles ?? Array.Empty<ModelFileData>())
             {
                 if (patch == null || !string.Equals(patch.role, "PATCH", StringComparison.OrdinalIgnoreCase) ||
@@ -821,6 +825,19 @@ public partial class VersionActions
             dynamicNormalsService.Remove(previousAffectedFbxPaths);
         }
         fileManagerService.RemoveExistingLogic(root);
+        if (!isReset)
+        {
+            // An avatar first set up with UltiPaw (MCB's earlier version) keeps its objects under their old names: next to
+            // the version's own they set the same blendshapes twice, and VRCFury refuses to build.
+            var leftovers = McbAvatarChecks.UltiPawLeftovers(root, all: true);
+            if (leftovers.Count > 0)
+            {
+                string names = McbAvatarChecks.Quoted(leftovers);
+                McbAvatarChecks.RemoveUltiPawLeftovers(root, all: true);
+                session.warningsModule?.AddWarning($"MCB removed {names} from this avatar: UltiPaw, MCB's earlier version, left them, and this version brings MCB's own. Undo brings them back.",
+                    MessageType.Info, "Left over from UltiPaw");
+            }
+        }
         ReportApplyProgress(0.05f, "Removing existing MCB objects...");
         profile.Mark(isAdvancedTransition
             ? "Deferred DynamicNormals cleanup to transactional full FBX-state restoration and removed existing MCB logic"

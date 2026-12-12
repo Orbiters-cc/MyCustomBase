@@ -36,13 +36,40 @@ public static class AvatarSceneMeshProvenanceService
         var payload = AssetDatabase.LoadMainAssetAtPath(assetPath) as NativeMeshPayloadAsset;
         string sourcePath = MCBUtils.ToUnityPath(payload?.sourceFbxPath);
         if (string.IsNullOrWhiteSpace(sourcePath)) return null;
-        if (!(AssetImporter.GetAtPath(sourcePath) is ModelImporter))
-        {
-            MCBLogger.LogWarning($"[MCBEditor] Advanced mesh payload points to a source FBX that is not present in this project: {sourcePath}");
-            return null;
-        }
-        return sourcePath;
+        if (AssetImporter.GetAtPath(sourcePath) is ModelImporter) return sourcePath;
+        return MovedSource(sourcePath, payload.sourceFbxHash);
     }
+
+    // Where each payload's source model was found when it is not at the creator's path (null: nowhere), per session: the
+    // lookup runs on every detection and refresh, and says what it did not find once.
+    private static readonly Dictionary<string, string> MovedSources = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The person's copy of a payload's source model that is not at the creator's path (a moved or renamed package
+    /// folder): a model file of the same name with the same content. Null when there is none, said once per session.
+    /// </summary>
+    private static string MovedSource(string sourcePath, string sourceHash)
+    {
+        string key = sourcePath + "|" + (sourceHash ?? string.Empty);
+        if (MovedSources.TryGetValue(key, out string known) && (known == null || AssetImporter.GetAtPath(known) is ModelImporter)) return known;
+        string name = System.IO.Path.GetFileName(sourcePath);
+        string found = string.IsNullOrEmpty(sourceHash) ? null : AssetDatabase.FindAssets(System.IO.Path.GetFileNameWithoutExtension(sourcePath) + " t:Model")
+            .Select(AssetDatabase.GUIDToAssetPath).Distinct(StringComparer.OrdinalIgnoreCase)
+            .Where(path => string.Equals(System.IO.Path.GetFileName(path), name, StringComparison.OrdinalIgnoreCase))
+            .FirstOrDefault(path => string.Equals(LegacyMigrationService.CachedHash(path), sourceHash, StringComparison.OrdinalIgnoreCase));
+        bool first = !MovedSources.ContainsKey(key);
+        MovedSources[key] = found;
+        if (found == null && first)
+            MCBLogger.LogWarning(MissingSourceMessage(name));
+        return found;
+    }
+
+    internal static string MissingSourceMessage(string modelName) =>
+        $"[MCB] The base model '{modelName}' the installed version was made from is not in this project (MCB looked for it by name and content). "
+        + "The installed version keeps working. To install another version or go back to the original, import the base's original package from its creator into this project.";
+
+    /// <summary>Tests: forget what <see cref="MovedSource"/> found and said.</summary>
+    internal static void ForgetMovedSources() => MovedSources.Clear();
 
     public static IEnumerable<string> GetAdditionalDiscoverySources(MyCustomBase owner, bool hasMeshSources)
     {

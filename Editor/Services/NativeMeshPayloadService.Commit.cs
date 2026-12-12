@@ -94,7 +94,8 @@ public static partial class NativeMeshPayloadService
                 }
             }
 
-            AssetDatabase.SetMainObject(payload, normalizedPath);
+            // CreateAsset made the payload the file's main object already. SetMainObject here, inside the asset-editing
+            // batch, asked Unity for a file it had not imported yet, and could fail the whole install.
             EditorUtility.SetDirty(payload);
         }
         finally

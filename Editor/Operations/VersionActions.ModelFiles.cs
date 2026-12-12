@@ -173,6 +173,20 @@ public partial class VersionActions
             MCBLogger.LogWarning($"[VersionActions] {Path.GetFileName(fbxPath)} differs from its original-base backup and from every known version: the backup is used as the original.");
     }
 
+    /// <summary>
+    /// Why a version cannot go on when the avatar's model is not the base's original and MCB kept no copy of it (a model
+    /// edited, or from another release of the base): what is missing and what to do, in plain words.
+    /// </summary>
+    internal static string MissingOriginalModelMessage(string sourcePath, string fbxPath)
+    {
+        string original = Path.GetFileName(sourcePath ?? string.Empty);
+        string own = Path.GetFileName(fbxPath ?? string.Empty);
+        if (string.IsNullOrEmpty(original)) original = own;
+        return $"MCB needs the base's original model '{original}' to install this version. Your '{own}' is not that original (it was changed, or it comes "
+            + "from another release of the base), and MCB has no saved copy of the original yet. Import the base's original package from its creator "
+            + "into this project again (it puts the original model back), then install again.";
+    }
+
     private string EnsureOriginalFbxKeyPath(CustomBaseVersion version, ModelFileData patchFile, string fbxPath, string operation)
     {
         RefreshOriginalBackup(fbxPath, version);
@@ -192,9 +206,7 @@ public partial class VersionActions
                 string sourceLabel = !string.IsNullOrWhiteSpace(sourceFile?.path)
                     ? sourceFile.path
                     : Path.GetFileName(fbxPath);
-                throw new FileNotFoundException(
-                    $"Apply failed: original FBX key file is missing for {operation}. Import the original/default FBX source for '{sourceLabel}' so MCB can create {Path.GetFileName(fbxPath)}{FileManagerService.OriginalBaseSuffix}.",
-                    originalFbxPath);
+                throw new FileNotFoundException(MissingOriginalModelMessage(sourceLabel, fbxPath), originalFbxPath);
             }
 
             fileManagerService.CreateBackup(fbxPath, fileOperation);

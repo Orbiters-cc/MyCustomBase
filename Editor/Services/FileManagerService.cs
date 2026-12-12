@@ -728,6 +728,14 @@ public class FileManagerService
         InstantiatePreparedLogicPrefab(packagePath, parent);
     }
 
+    /// <summary>The logic prefab of a version whose package <see cref="PrepareLogicPrefabCoroutine"/> imported; null without one.</summary>
+    internal static GameObject PreparedLogicPrefab(string packagePath)
+    {
+        if (string.IsNullOrEmpty(packagePath)) return null;
+        string prefabPath = MCBUtils.GetLogicPrefabPath(MCBUtils.ToUnityPath(Path.GetDirectoryName(MCBUtils.ToUnityPath(packagePath))));
+        return string.IsNullOrEmpty(prefabPath) ? null : AssetDatabase.LoadAssetAtPath<GameObject>(prefabPath);
+    }
+
     public void InstantiatePreparedLogicPrefab(string packagePath, Transform parent)
     {
         if (string.IsNullOrEmpty(packagePath) || parent == null) return;

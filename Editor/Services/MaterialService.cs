@@ -489,6 +489,14 @@ public class MaterialService
             return false;
         }
 
+        // A locked material draws only what it was locked with: the veins would be set and never show. MCB's window says
+        // so and offers to unlock (WhyNoVeins).
+        if (IsMaterialLocked(material))
+        {
+            MCBLogger.Log($"[MaterialService] Veins not set on '{GetRendererLabel(smr)}': its material '{material.name}' is locked.");
+            return false;
+        }
+
         // Load the texture from the file path
         Texture2D texture = AssetDatabase.LoadAssetAtPath<Texture2D>(filePath);
         if (texture == null)
@@ -574,9 +582,18 @@ public class MaterialService
         // Every apply and reset clears veins: a renderer without a material, or with a shader MCB never sets veins on (lilToon,
         // a missing shader), simply has none of MCB's to remove. A detail normal the user or another tool set is not MCB's either.
         var material = smr.sharedMaterial;
-        if (material == null || !IsShaderSupported(material.shader.name) || !HasVersionVeins(material) || HasVeinsRecord(material))
+        if (material == null || !IsShaderSupported(material.shader.name) || !HasVersionVeins(material))
         {
             return false;
+        }
+        // Every install and every switch-on records the material from before the veins: switching them off puts exactly
+        // that back (it found nothing to remove before, so the veins stayed and the switch said it failed).
+        if (HasVeinsRecord(material))
+        {
+            PrepareMaterialEdit(smr, material, "MCB Remove Detail Normal Map");
+            bool restored = RestoreVeinsBefore(material);
+            if (restored) MCBLogger.Log($"[MaterialService] Put back {GetRendererLabel(smr)}'s material as it was before the veins");
+            return restored;
         }
 
         // Remove the detail normal map by setting it to null
@@ -749,9 +766,10 @@ public class MaterialService
 
         var enabled = new HashSet<string>(ReadEnabledDetailFeatures(material), StringComparer.Ordinal);
         var keywords = ResolveDetailNormalKeywords(material);
-        if (keywords.Count == 0)
+        if (keywords.Count == 0 && !DetailNormalToggleProperties.Any(material.HasProperty))
         {
-            MCBLogger.LogError($"[MaterialService] No valid detail normal keyword found in shader '{material.shader?.name}'. Please report this shader for support.");
+            // Shaders that draw a detail normal map whenever it is set (Standard's is keyword-free too in some builds).
+            MCBLogger.Log($"[MaterialService] Shader '{material.shader?.name}' declares no detail normal keyword or toggle: the veins texture alone has to show them.");
         }
         foreach (var (keyword, name) in keywords)
         {
@@ -899,13 +917,66 @@ public class MaterialService
         }
 
         var shaderKeywordNames = material.shader.keywordSpace.keywordNames;
-        foreach (var candidate in DetailNormalKeywordCandidates.Distinct())
+        // The shader's own detail toggles first: Poiyomi 7.3 to 9.x compile their detail normals only with the keyword
+        // their "Enable" toggle switches ([ThryToggle(FINALPASS)] _DetailEnabled), which no list of names can guess.
+        foreach (var candidate in DetailNormalToggleKeywords(material.shader).Concat(DetailNormalKeywordCandidates).Distinct())
         {
-            if (!shaderKeywordNames.Contains(candidate)) continue;
+            if (!shaderKeywordNames.Contains(candidate) || result.Any(r => r.name == candidate)) continue;
             var localKeyword = new LocalKeyword(material.shader, candidate);
             if (localKeyword.isValid) result.Add((localKeyword, candidate));
         }
         return result;
+    }
+
+    /// <summary>
+    /// The keywords the shader's detail normal toggles switch on when set from their inspector: [Toggle(KEYWORD)],
+    /// [ThryToggle(KEYWORD)], or a bare [Toggle] (PROPERTY_ON). Setting the toggle's value from code does not switch them.
+    /// </summary>
+    internal static IEnumerable<string> DetailNormalToggleKeywords(Shader shader)
+    {
+        if (shader == null) yield break;
+        foreach (string property in DetailNormalToggleProperties.Distinct())
+        {
+            int index = shader.FindPropertyIndex(property);
+            if (index < 0) continue;
+            foreach (string attribute in shader.GetPropertyAttributes(index) ?? Array.Empty<string>())
+            {
+                string keyword = ToggleKeyword(property, attribute);
+                if (keyword != null) yield return keyword;
+            }
+        }
+    }
+
+    // "ThryToggle(FINALPASS)" → FINALPASS, "Toggle" → _DETAILENABLED_ON; null for any other attribute ("ToggleUI" sets no keyword).
+    private static string ToggleKeyword(string property, string attribute)
+    {
+        string text = (attribute ?? string.Empty).Trim();
+        int open = text.IndexOf('(');
+        string name = open < 0 ? text : text.Substring(0, open).Trim();
+        if (name != "Toggle" && name != "ThryToggle" && name != "MaterialToggle") return null;
+        if (open < 0) return property.ToUpperInvariant() + "_ON";
+        int close = text.LastIndexOf(')');
+        string argument = text.Substring(open + 1, (close > open ? close : text.Length) - open - 1).Split(',')[0].Trim();
+        if (argument.Length == 0 || argument == "true" || argument == "false") return property.ToUpperInvariant() + "_ON";
+        return argument;
+    }
+
+    /// <summary>
+    /// Why custom veins cannot show on this material, in plain words for MCB's window; null when they can. A locked
+    /// material (Poiyomi's Lock In) only draws what was switched on when it was locked; another shader may have no detail
+    /// normal map at all.
+    /// </summary>
+    public string WhyNoVeins(Material material)
+    {
+        if (material == null) return null;
+        string shader = material.shader != null ? material.shader.name : "(missing shader)";
+        if (IsMaterialLocked(material))
+            return $"The material '{material.name}' is locked (Poiyomi's Lock In), so veins added now would not show. Unlock and re-apply unlocks it and adds them; Poiyomi locks it again when you upload.";
+        if (!IsShaderSupported(shader))
+            return $"The material '{material.name}' uses '{shader}', which MCB cannot put veins on. Use Poiyomi Toon on it to have the custom veins.";
+        if (!DetailNormalTextureProperties.Any(material.HasProperty))
+            return $"The material '{material.name}' uses '{shader}', which has no detail normal map for the veins. Use a newer Poiyomi Toon on it to have the custom veins.";
+        return null;
     }
     private void PrepareMaterialEdit(SkinnedMeshRenderer smr, Material material, string undoLabel)
     {

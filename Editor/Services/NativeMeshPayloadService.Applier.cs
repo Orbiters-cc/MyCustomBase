@@ -198,7 +198,8 @@ public static partial class NativeMeshPayloadService
             var target = ResolveAvatarTransform(avatarRoot, poseBone.path);
             if (target == null)
             {
-                MCBLogger.LogWarning($"[NativeMeshPayload] Could not resolve authoring pose transform '{poseBone.path}'.");
+                if (!IsRendererObject(avatarRoot, payload, poseBone.path))
+                    MCBLogger.LogWarning($"[NativeMeshPayload] Could not resolve authoring pose transform '{poseBone.path}'.");
                 continue;
             }
 
@@ -435,7 +436,8 @@ public static partial class NativeMeshPayloadService
             var target = ResolveAvatarTransform(avatarRoot, payloadBone.path);
             if (target == null)
             {
-                MCBLogger.LogWarning($"[NativeMeshPayload] Could not resolve structural bone transform '{payloadBone.path}'.");
+                if (!IsRendererObject(avatarRoot, payload, payloadBone.path))
+                    MCBLogger.LogWarning($"[NativeMeshPayload] Could not resolve structural bone transform '{payloadBone.path}'.");
                 continue;
             }
 
@@ -718,6 +720,22 @@ public static partial class NativeMeshPayloadService
                 yield return renderer;
             }
         }
+    }
+
+    /// <summary>
+    /// Whether a payload transform path is a renderer's own object (the version's "Body"), not a bone. The payload's
+    /// transform lists hold every object of the version's model, but a renderer's object keeps the person's place and
+    /// parent (<see cref="ApplyPayloadToAvatar"/>): it is never looked for in the armature, so not finding it there is
+    /// nothing to warn about.
+    /// </summary>
+    internal static bool IsRendererObject(Transform avatarRoot, NativeMeshPayloadAsset payload, string path)
+    {
+        string trimmed = (path ?? string.Empty).Trim('/');
+        if (trimmed.Length == 0) return false;
+        bool Same(string other) => string.Equals((other ?? string.Empty).Trim('/'), trimmed, StringComparison.Ordinal);
+        if (payload?.renderers != null && payload.renderers.Any(r => r != null && (Same(r.fbxMeshPath) || Same(r.avatarPath)))) return true;
+        var at = avatarRoot != null ? avatarRoot.Find(trimmed) : null;
+        return at != null && at.GetComponent<Renderer>() != null;
     }
 
     /// <summary>

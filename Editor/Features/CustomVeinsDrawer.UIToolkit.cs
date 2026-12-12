@@ -101,7 +101,10 @@ public partial class CustomVeinsDrawer
         }
         if (!success || anyFailures)
         {
-            MCBLogger.LogError("[CustomVeinsDrawer] Failed to apply custom veins");
+            // A material that cannot take veins (locked, another shader) is said in the Custom Veins card, with what to do.
+            var reasons = targetMaterials.Select(materialService.WhyNoVeins).Where(reason => reason != null).Distinct().ToList();
+            if (reasons.Count > 0) MCBLogger.LogWarning("[CustomVeinsDrawer] Custom veins not applied everywhere: " + string.Join(" ", reasons));
+            else MCBLogger.LogError("[CustomVeinsDrawer] Failed to apply custom veins");
         }
         return success;
     }
@@ -126,14 +129,9 @@ public partial class CustomVeinsDrawer
         success |= materialService.RemoveVersionVeins();
         materialService.SaveTouchedMaterialsSoon();
 
-        if (success)
-        {
-            MCBLogger.Log("[CustomVeinsDrawer] Custom veins removed successfully");
-        }
-        else
-        {
-            MCBLogger.LogError("[CustomVeinsDrawer] Failed to remove custom veins");
-        }
+        // Nothing removed is the usual outcome when no material carries MCB's veins (switched off twice, a version
+        // without veins): not a failure.
+        MCBLogger.Log(success ? "[CustomVeinsDrawer] Custom veins removed successfully" : "[CustomVeinsDrawer] No custom veins to remove");
         return success;
     }
 
@@ -388,11 +386,13 @@ public partial class CustomVeinsDrawer
         BuildVeinsTexturePreviewUIToolkit(controls, appliedVersion);
 
         bool canVerifyVeinsState = targetMaterials.Count > 0;
-        bool veinsApplied = canVerifyVeinsState && targetMaterials.All(material => materialService.HasDetailNormalMap(material));
+        // A locked material or another shader keeps the veins from showing even with the texture set: say why.
+        var blockers = VeinsBlockers(targetMaterials);
+        bool veinsApplied = canVerifyVeinsState && blockers.Count == 0 && targetMaterials.All(material => materialService.HasDetailNormalMap(material));
         bool shouldShowWarning = currentEnabled && canVerifyVeinsState && !veinsApplied;
         if (shouldShowWarning)
         {
-            BuildVeinsMissingWarningUIToolkit(controls, isLocked);
+            BuildVeinsMissingWarningUIToolkit(controls, isLocked, blockers);
         }
         else
         {
@@ -402,6 +402,10 @@ public partial class CustomVeinsDrawer
         root.Add(card);
         return true;
     }
+
+    /// <summary>Why custom veins cannot show on these materials, one sentence per cause (none when they can).</summary>
+    internal List<string> VeinsBlockers(IEnumerable<Material> targetMaterials) =>
+        (targetMaterials ?? Enumerable.Empty<Material>()).Select(materialService.WhyNoVeins).Where(reason => reason != null).Distinct().ToList();
 
     private void BuildShaderCompatibilityUIToolkit(VisualElement root, IReadOnlyList<Material> targetMaterials)
     {
@@ -419,7 +423,8 @@ public partial class CustomVeinsDrawer
             .Distinct()
             .ToList();
 
-        bool isSupported = shaderNames.Count > 0 && shaderNames.All(materialService.IsShaderSupported);
+        bool locked = targetMaterials.Any(materialService.IsMaterialLocked);
+        bool isSupported = shaderNames.Count > 0 && shaderNames.All(materialService.IsShaderSupported) && !locked;
         Texture2D icon = isSupported ? okIcon : koIcon;
 
         var label = AvatarOptionsModule.CreateOptionLabel("Detected Shader:", 11, FontStyle.Normal, new Color(0.7f, 0.7f, 0.7f));
@@ -436,7 +441,7 @@ public partial class CustomVeinsDrawer
             row.Add(iconImage);
         }
 
-        string supportText = isSupported ? "Supported" : "Not Supported";
+        string supportText = isSupported ? "Supported" : locked ? "Locked" : "Not Supported";
         string shaderLabel = shaderNames.Count == 0
             ? "Unknown shader"
             : string.Join(", ", shaderNames.Take(3)) + (shaderNames.Count > 3 ? $" and {shaderNames.Count - 3} more" : string.Empty);
@@ -507,7 +512,7 @@ public partial class CustomVeinsDrawer
         root.Add(button);
     }
 
-    private void BuildVeinsMissingWarningUIToolkit(VisualElement root, bool isLocked)
+    private void BuildVeinsMissingWarningUIToolkit(VisualElement root, bool isLocked, IReadOnlyList<string> reasons)
     {
         var box = new VisualElement();
         box.AddToClassList("mcb-avatar-helpbox");
@@ -519,11 +524,12 @@ public partial class CustomVeinsDrawer
 
         var content = new VisualElement();
         content.AddToClassList("mcb-avatar-helpbox__content");
-        content.Add(AvatarOptionsModule.CreateOptionLabel(
-            "the custom veins are not applied anymore.",
-            12,
-            FontStyle.Normal,
-            new Color(0.82f, 0.82f, 0.82f)));
+        string text = reasons != null && reasons.Count > 0
+            ? "The custom veins do not show. " + string.Join(" ", reasons)
+            : "The custom veins are not applied anymore.";
+        var label = AvatarOptionsModule.CreateOptionLabel(text, 12, FontStyle.Normal, new Color(0.82f, 0.82f, 0.82f));
+        label.AddToClassList("mcb-avatar-helpbox__text");
+        content.Add(label);
 
         var actions = new VisualElement();
         actions.AddToClassList("mcb-avatar-helpbox__actions");

@@ -896,7 +896,7 @@ public class AdvancedModeModule
             generatedMesh.SetParent(debugPrefabInstance.transform, true);
             
             // Apply the debug material
-            string materialPath = "Packages/orbiters.mcb/debug/ArmatureDebugMaterial.mat";
+            string materialPath = ArmatureMeshGenerator.DebugMaterialPath;
             Material debugMaterial = AssetDatabase.LoadAssetAtPath<Material>(materialPath);
             
             if (debugMaterial != null)
