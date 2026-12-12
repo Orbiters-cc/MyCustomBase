@@ -115,7 +115,10 @@ public partial class CustomVeinsDrawer
 
         var targetRenderers = GetTargetRenderers();
         var targetMaterials = GetTargetMaterials(targetRenderers);
-        if (!EnsureUnlocked(targetMaterials))
+        // Only a material that carries the veins is unlocked to take them off: a locked one without veins (MCB never puts
+        // veins on a locked material) stays locked as the person left it.
+        var withVeins = targetMaterials.Where(MaterialService.HasVersionVeins).ToList();
+        if (withVeins.Count > 0 && !EnsureUnlocked(withVeins))
         {
             return false;
         }
