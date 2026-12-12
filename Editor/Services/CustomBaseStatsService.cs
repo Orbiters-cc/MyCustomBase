@@ -7,6 +7,7 @@ using System.Linq;
 using Orbiters.Toolkit.Editor.VRChat.Budget;
 using UnityEditor;
 using UnityEditor.Animations;
+using UnityEditorInternal;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.UIElements;
@@ -33,7 +34,21 @@ public static class CustomBaseStatsService
     internal const long MaxServerDownloadBytes = 2L * 1024L * 1024L * 1024L;
     internal const long MaxServerRamBytes = 8L * 1024L * 1024L * 1024L;
 
+    /// <summary>
+    /// The most mesh data (vertices, indices and blendshapes, as held in memory) one mesh may have for MCB to measure its
+    /// download size. Unity copies and writes a mesh as one block: past 2 GiB it overflows and the editor crashes
+    /// (Ultirex V5.1's body: 129,368 vertices x 488 dense blendshapes = 2.4 GB). A measurement over the limit is skipped
+    /// and the download size is sent as missing; the counts and loaded mesh memory are still measured.
+    /// </summary>
+    internal const long MaxMeasurableMeshBytes = 1L << 30;
+    /// <summary>The most mesh data one measurement writes and bundles in all (the original and the custom base together).</summary>
+    internal const long MaxMeasurableTotalBytes = 2L << 30;
+
     // Test seams (null in production).
+    internal static long? MaxMeasurableMeshBytesForTests;
+    internal static long? MaxMeasurableTotalBytesForTests;
+    /// <summary>Folder of the "measuring" and "stopped Unity" records; the project's Library/MCB in production.</summary>
+    internal static string MeasuringRecordFolderForTests;
     internal static Func<string, AssetBundleBuild[], BuildAssetBundleOptions, BuildTarget, AssetBundleManifest> BundleBuilderForTests;
     internal static Func<float, string, bool> ProgressReporterForTests;
 
@@ -480,6 +495,8 @@ public static class CustomBaseStatsService
         var tempReadableModels = new Dictionary<string, GameObject>(StringComparer.OrdinalIgnoreCase);
         var preparedOrig = new List<Mesh>();
         var preparedCustom = new List<Mesh>();
+        var origBytes = new List<long>();
+        var customBytes = new List<long>();
         var ownedClones = new List<Mesh>();
 
         try
@@ -493,7 +510,8 @@ public static class CustomBaseStatsService
                 ref tempReadableDir,
                 tempReadableModels,
                 preparedOrig,
-                ownedClones);
+                ownedClones,
+                origBytes);
 
             customStats = MeasureCountsAndMemory(
                 customMeshes,
@@ -504,9 +522,11 @@ public static class CustomBaseStatsService
                 ref tempReadableDir,
                 tempReadableModels,
                 preparedCustom,
-                ownedClones);
+                ownedClones,
+                customBytes);
 
-            if (TryMeasureMeshBundles(new IReadOnlyList<Mesh>[] { preparedOrig, preparedCustom }, out long[] bundleSizes, out string bundleError))
+            if (TryMeasureMeshBundles(new IReadOnlyList<Mesh>[] { preparedOrig, preparedCustom }, out long[] bundleSizes, out string bundleError,
+                    knownMeshBytes: new IReadOnlyList<long>[] { origBytes, customBytes }))
             {
                 originalStats.downloadBytes = bundleSizes[0];
                 customStats.downloadBytes = bundleSizes[1];
@@ -955,6 +975,7 @@ public static class CustomBaseStatsService
         string tempReadableDir = null;
         var tempReadableModels = new Dictionary<string, GameObject>(StringComparer.OrdinalIgnoreCase);
         var preparedMeshes = new List<Mesh>();
+        var preparedBytes = new List<long>();
         var ownedClones = new List<Mesh>();
 
         try
@@ -968,9 +989,11 @@ public static class CustomBaseStatsService
                 ref tempReadableDir,
                 tempReadableModels,
                 preparedMeshes,
-                ownedClones);
+                ownedClones,
+                preparedBytes);
 
-            if (TryMeasureMeshBundles(new IReadOnlyList<Mesh>[] { preparedMeshes }, out long[] sizes, out string bundleError))
+            if (TryMeasureMeshBundles(new IReadOnlyList<Mesh>[] { preparedMeshes }, out long[] sizes, out string bundleError,
+                    knownMeshBytes: new IReadOnlyList<long>[] { preparedBytes }))
             {
                 result.downloadBytes = sizes[0];
             }
@@ -1000,7 +1023,8 @@ public static class CustomBaseStatsService
         ref string tempReadableDir,
         Dictionary<string, GameObject> tempReadableModels,
         List<Mesh> preparedMeshesForBundle,
-        List<Mesh> ownedClones)
+        List<Mesh> ownedClones,
+        List<long> preparedMeshBytes = null)
     {
         var result = new CustomBaseStatValues();
         long ramBytes = 0L;
@@ -1037,15 +1061,21 @@ public static class CustomBaseStatsService
             bool runtimeReadable = assumeReadable || originallyReadable;
             ramBytes += vertexBytes * (runtimeReadable ? 2L : 1L) + shapeRawBytes;
 
-            if (stripNonDynamicNormals && mesh.blendShapeCount > 0)
+            long wholeBytes = stripNonDynamicNormals && mesh.blendShapeCount > 0
+                ? vertexBytes + MeasureBlendShapeMemory(mesh, false, null)
+                : vertexBytes + shapeRawBytes;
+            if (stripNonDynamicNormals && mesh.blendShapeCount > 0 && wholeBytes <= MeasurableMeshLimit)
             {
                 var strippedClone = CloneMeshWithStrippedNormals(mesh, keepDynamicNormalShape);
                 ownedClones.Add(strippedClone);
                 preparedMeshesForBundle.Add(strippedClone);
+                preparedMeshBytes?.Add(vertexBytes + shapeRawBytes);
             }
             else
             {
+                // Too large to copy: kept as it is, and the size check before bundling leaves the download size out.
                 preparedMeshesForBundle.Add(mesh);
+                preparedMeshBytes?.Add(wholeBytes);
             }
         }
 
@@ -1100,12 +1130,16 @@ public static class CustomBaseStatsService
     /// Builds temporary mesh-only LZMA AssetBundles for each non-empty mesh group using the active
     /// build target (without switching build target or modifying the scene), measures exact bundle
     /// file lengths in bytes, and removes every temporary asset, meta file, and bundle folder.
+    /// Meshes too large for Unity to copy and write safely, or meshes whose measurement stopped Unity before, are not
+    /// measured: it returns false with the reason, and the caller sends the download size as missing.
+    /// <paramref name="knownMeshBytes"/> gives each mesh's data size when the caller has measured it already.
     /// </summary>
     internal static bool TryMeasureMeshBundles(
         IReadOnlyList<IReadOnlyList<Mesh>> groups,
         out long[] bundleSizes,
         out string failureReason,
-        bool showProgress = true)
+        bool showProgress = true,
+        IReadOnlyList<IReadOnlyList<long>> knownMeshBytes = null)
     {
         failureReason = null;
         int groupCount = groups?.Count ?? 0;
@@ -1127,6 +1161,28 @@ public static class CustomBaseStatsService
         if (!anyMeshes)
         {
             return true;
+        }
+
+        // Before anything is copied or written: a mesh Unity cannot copy or write would crash the editor, not throw.
+        string fingerprint;
+        try
+        {
+            failureReason = OverMeasurableLimit(groups, knownMeshBytes, out fingerprint);
+            if (failureReason == null && StoppedUnityBefore(fingerprint))
+            {
+                failureReason = DownloadNotMeasured +
+                    "measuring it stopped Unity the last time these meshes were measured, so MCB does not try again. " + OtherFiguresSent;
+            }
+        }
+        catch (Exception ex)
+        {
+            fingerprint = null;
+            failureReason = $"Compressed mesh size could not be measured: {ex.Message}";
+        }
+        if (failureReason != null)
+        {
+            MCBLogger.LogWarning($"[MCB] {failureReason}");
+            return false;
         }
 
         string tempRootUnityPath = MCBUtils.CombineUnityPath(MCBUtils.ASSETS_BASE_FOLDER, "generated", "statsBundleTemp");
@@ -1155,13 +1211,16 @@ public static class CustomBaseStatsService
             }
             EnsureUnityAssetFolder(tempAssetDir);
             Directory.CreateDirectory(bundleOutDir);
+            WriteMeasuringRecord(fingerprint);
 
             var builds = new List<AssetBundleBuild>();
             var buildGroupIndices = new List<int>();
 
-            // Only these meshes are written and imported (CreateAsset): never a project refresh, which could import the
-            // creator's other pending files or reload scripts mid-build, and never SaveAssets, which would write their
-            // unsaved assets.
+            // Only these meshes are written and imported: never a project refresh, which could import the creator's other
+            // pending files or reload scripts mid-build, and never SaveAssets, which would write their unsaved assets.
+            // Written in Unity's binary format whatever the project's serialization mode: a text (YAML) mesh is about four
+            // times larger and Unity's text writer crashes on large ones. The bundle is built from the loaded mesh, so the
+            // format on disk does not change the measured size.
             for (int g = 0; g < groupCount; g++)
             {
                 var group = groups[g];
@@ -1183,8 +1242,15 @@ public static class CustomBaseStatsService
                     unpersistedClones.Add(clone);
 
                     string assetPath = MCBUtils.CombineUnityPath(tempAssetDir, $"g{g}_m{m}.asset");
-                    AssetDatabase.CreateAsset(clone, assetPath);
+                    InternalEditorUtility.SaveToSerializedFileAndForget(new UnityEngine.Object[] { clone }, assetPath, false);
                     unpersistedClones.Remove(clone);
+                    UnityEngine.Object.DestroyImmediate(clone);
+                    AssetDatabase.ImportAsset(assetPath, ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+                    if (!File.Exists(Path.GetFullPath(assetPath)) || AssetDatabase.LoadAssetAtPath<Mesh>(assetPath) == null)
+                    {
+                        failureReason = $"Compressed mesh size could not be measured (the temporary copy of '{sourceMesh.name}' could not be written).";
+                        return false;
+                    }
                     assetNames.Add(assetPath);
                 }
 
@@ -1258,6 +1324,7 @@ public static class CustomBaseStatsService
                 try { EditorUtility.ClearProgressBar(); } catch { }
             }
             SafeDeleteTemporaryImport(tempAssetDir);
+            ClearMeasuringRecord();
             if (!hadTempRoot) TryPruneEmptyAssetFolder(tempRootUnityPath);
             if (!hadGenerated) TryPruneEmptyAssetFolder(generatedUnityPath);
             if (!hadMcbRoot) TryPruneEmptyAssetFolder(mcbRootUnityPath);
@@ -1279,6 +1346,7 @@ public static class CustomBaseStatsService
     /// <summary>Removes what an interrupted measurement left: only the folders that measuring creates and deletes itself.</summary>
     internal static void CleanUpInterruptedMeasurements()
     {
+        RememberInterruptedMeasurement();
         foreach (string name in new[] { "statsBundleTemp", "statsTemp" })
         {
             string folder = MCBUtils.CombineUnityPath(MCBUtils.ASSETS_BASE_FOLDER, "generated", name);
@@ -1306,6 +1374,134 @@ public static class CustomBaseStatsService
                 if (nowUtc - Directory.GetLastWriteTimeUtc(dir) < TimeSpan.FromHours(12)) continue;
                 SafeDeleteFilesystemDirectory(dir);
             }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    internal const string DownloadNotMeasured = "The download size could not be measured for this version: ";
+    internal const string OtherFiguresSent = "The other figures are sent, and the asset page shows no download size.";
+
+    private static long MeasurableMeshLimit => MaxMeasurableMeshBytesForTests ?? MaxMeasurableMeshBytes;
+    private static long MeasurableTotalLimit => MaxMeasurableTotalBytesForTests ?? MaxMeasurableTotalBytes;
+
+    /// <summary>A mesh's data as Unity holds it: vertices, indices, bind poses and blendshape deltas.</summary>
+    internal static long MeshDataBytes(Mesh mesh)
+    {
+        if (mesh == null) return 0L;
+        long shapes;
+        if (mesh.blendShapeCount == 0) shapes = 0L;
+        else if (mesh.isReadable) shapes = MeasureBlendShapeMemory(mesh, false, null);
+        else
+        {
+            // Unreadable: the most it can hold (every vertex in every frame).
+            long frames = 0L;
+            for (int i = 0; i < mesh.blendShapeCount; i++) frames += mesh.GetBlendShapeFrameCount(i);
+            shapes = frames * ((long)mesh.vertexCount * 40L + 64L);
+        }
+        return VertexBytes(mesh) + shapes;
+    }
+
+    /// <summary>
+    /// Why the meshes are too large to measure safely, or null. Also gives the meshes' fingerprint, which names what an
+    /// interrupted measurement was measuring.
+    /// </summary>
+    internal static string OverMeasurableLimit(
+        IReadOnlyList<IReadOnlyList<Mesh>> groups,
+        IReadOnlyList<IReadOnlyList<long>> knownMeshBytes,
+        out string fingerprint)
+    {
+        var parts = new List<string>();
+        long total = 0L;
+        Mesh largest = null;
+        long largestBytes = -1L;
+        for (int g = 0; g < (groups?.Count ?? 0); g++)
+        {
+            var group = groups[g];
+            if (group == null) continue;
+            var known = knownMeshBytes != null && g < knownMeshBytes.Count ? knownMeshBytes[g] : null;
+            for (int m = 0; m < group.Count; m++)
+            {
+                var mesh = group[m];
+                if (mesh == null) continue;
+                long bytes = known != null && m < known.Count && known.Count == group.Count ? known[m] : MeshDataBytes(mesh);
+                total += bytes;
+                if (bytes > largestBytes) { largestBytes = bytes; largest = mesh; }
+                parts.Add($"{g}:{mesh.name}:{mesh.vertexCount}:{mesh.blendShapeCount}:{bytes}");
+            }
+        }
+        fingerprint = string.Join("|", parts);
+
+        if (largest != null && largestBytes > MeasurableMeshLimit)
+        {
+            return DownloadNotMeasured +
+                $"the mesh '{largest.name}' holds {FormatMegabytes(largestBytes)} of mesh data ({largest.vertexCount:N0} vertices, " +
+                $"{largest.blendShapeCount:N0} blendshapes), more than the {FormatMegabytes(MeasurableMeshLimit)} MCB can measure without risking a Unity crash. " +
+                OtherFiguresSent;
+        }
+        if (total > MeasurableTotalLimit)
+        {
+            return DownloadNotMeasured +
+                $"the base meshes hold {FormatMegabytes(total)} of mesh data together, more than the {FormatMegabytes(MeasurableTotalLimit)} " +
+                "MCB can measure without risking a Unity crash. " + OtherFiguresSent;
+        }
+        return null;
+    }
+
+    private static string FormatMegabytes(long bytes) =>
+        (bytes / (1024d * 1024d)).ToString("N0", CultureInfo.InvariantCulture) + " MB";
+
+    private static string MeasuringRecordFolder =>
+        MeasuringRecordFolderForTests ?? Path.Combine(Path.GetFullPath("Library"), "MCB");
+    private static string MeasuringRecordPath => Path.Combine(MeasuringRecordFolder, "BaseStatsMeasuring.txt");
+    private static string StoppedUnityRecordPath => Path.Combine(MeasuringRecordFolder, "BaseStatsStoppedUnity.txt");
+
+    // Written just before the meshes are copied and bundled, removed when that ends in any way Unity survives. Found at
+    // the next editor start, it means Unity died while measuring: those meshes are then never measured again.
+    private static void WriteMeasuringRecord(string fingerprint)
+    {
+        if (string.IsNullOrEmpty(fingerprint)) return;
+        try
+        {
+            Directory.CreateDirectory(MeasuringRecordFolder);
+            File.WriteAllText(MeasuringRecordPath, fingerprint);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    private static void ClearMeasuringRecord()
+    {
+        try { if (File.Exists(MeasuringRecordPath)) File.Delete(MeasuringRecordPath); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    internal static bool StoppedUnityBefore(string fingerprint)
+    {
+        if (string.IsNullOrEmpty(fingerprint)) return false;
+        try
+        {
+            return File.Exists(StoppedUnityRecordPath) &&
+                File.ReadAllLines(StoppedUnityRecordPath).Any(line => string.Equals(line, fingerprint, StringComparison.Ordinal));
+        }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+    }
+
+    internal static void RememberInterruptedMeasurement()
+    {
+        try
+        {
+            if (!File.Exists(MeasuringRecordPath)) return;
+            string fingerprint = File.ReadAllText(MeasuringRecordPath).Trim();
+            if (fingerprint.Length > 0 && !StoppedUnityBefore(fingerprint))
+            {
+                File.AppendAllText(StoppedUnityRecordPath, fingerprint + "\n");
+            }
+            File.Delete(MeasuringRecordPath);
+            MCBLogger.LogWarning("[MCB] Unity stopped while MCB was measuring the download size of a custom base. " +
+                "Those meshes will not be measured again: their builds go on without a download size.");
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
