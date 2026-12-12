@@ -192,7 +192,13 @@ public class MaterialService
             var part = new Newtonsoft.Json.Linq.JObject { ["m_SavedProperties"] = fields["m_SavedProperties"] };
             if (before.validKeywords != null) part["m_ValidKeywords"] = Newtonsoft.Json.Linq.JToken.Parse(before.validKeywords);
             if (before.invalidKeywords != null) part["m_InvalidKeywords"] = Newtonsoft.Json.Linq.JToken.Parse(before.invalidKeywords);
+            // The JSON names a texture that is no asset (made in memory) as nothing: every other texture is kept as it is now,
+            // or the material's own normal map went missing and its shader switched the normal map off.
+            var kept = material.GetTexturePropertyNames().Where(p => !before.textures.Contains(p)).Select(p => (p, material.GetTexture(p))).ToList();
             EditorJsonUtility.FromJsonOverwrite(new Newtonsoft.Json.Linq.JObject { ["Material"] = part }.ToString(Newtonsoft.Json.Formatting.None), material);
+            foreach (var (property, texture) in kept)
+                if (material.GetTexture(property) != texture) material.SetTexture(property, texture);
+            material.shaderKeywords = before.keywords.ToArray();
         }
         EditorUtility.SetDirty(material);
         if (EditorUtility.IsPersistent(material)) AssetDatabase.SaveAssetIfDirty(material);
@@ -305,8 +311,15 @@ public class MaterialService
         foreach (var smr in avatarRoot.GetComponentsInChildren<SkinnedMeshRenderer>(true))
             foreach (var material in smr.sharedMaterials)
             {
-                if (material == null || !done.Add(material) || !HasVersionVeins(material) || HasVeinsRecord(material)) continue;
+                if (material == null || !done.Add(material) || !HasVersionVeins(material)) continue;
                 PrepareMaterialEdit(smr, material, "MCB Remove Custom Veins");
+                // A material recorded before its veins (every install records it) goes back exactly as it was: skipping
+                // it left the veins of every material but a renderer's first on, the switch showing off.
+                if (HasVeinsRecord(material))
+                {
+                    if (RestoreVeinsBefore(material)) removed = true;
+                    continue;
+                }
                 TrySetDetailNormalTexture(material, null);
                 ApplyDetailNormalOpacity(material, 0f);
                 DisableDetailNormalFeatures(material);

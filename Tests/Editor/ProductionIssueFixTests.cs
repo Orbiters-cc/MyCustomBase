@@ -247,4 +247,18 @@ public sealed class ProductionIssueFixTests
         StringAssert.DoesNotContain(".originalbase", message);
         StringAssert.DoesNotContain("Apply failed", message);
     }
+
+    // ---- 19. "Ultirex V5's body" still in the panel after moving to V5.1 ----
+
+    [Test] public void AnotherVersionGoingOnTakesThePreviousBodysWarningsAway()
+    {
+        var warnings = new WarningsModule();
+        warnings.AddWarning("12 of the 35 blendshapes … are not on Ultirex V5's body …", MessageType.Warning, "Face tracking");
+        warnings.AddWarning("3 blendshapes … are not on Ultirex V5's body …", MessageType.Warning, "Blendshapes");
+        warnings.AddWarning("Something else MCB said.", MessageType.Warning, "Left over from UltiPaw");
+
+        VersionActions.ForgetBodyWarnings(warnings);
+
+        CollectionAssert.AreEqual(new[] { "Left over from UltiPaw" }, warnings.Entries.Select(w => w.title).ToArray());
+    }
 }

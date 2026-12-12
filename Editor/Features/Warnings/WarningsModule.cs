@@ -40,6 +40,16 @@ public class WarningsModule
         Changed?.Invoke();
     }
     
+    /// <summary>Removes the warnings with one of these titles (what one install said, before the next one).</summary>
+    public void ClearTitled(params string[] titles)
+    {
+        if (titles == null || titles.Length == 0) return;
+        if (warnings.RemoveAll(w => System.Array.IndexOf(titles, w.title) >= 0) > 0)
+        {
+            Changed?.Invoke();
+        }
+    }
+
     public void Clear(string message)
     {
         if (warnings.RemoveAll(w => w.message == message) > 0)

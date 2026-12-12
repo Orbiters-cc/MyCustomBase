@@ -227,6 +227,32 @@ public sealed class ProductionIssueRegressionTests
         Assert.IsFalse(MaterialService.HasVersionVeins(material));
     }
 
+    [Test] public void SwitchingVeinsOffTakesThemOffEveryMaterialOfTheBody()
+    {
+        // Rexouium (Ultirex): one Body renderer, veins on its Body, Feathers and Misc materials. The switch's off goes through
+        // the renderer's first material, then every other material still carrying the version's veins.
+        var shader = TestShader(PoiyomiLike, "poiyomi-like.shader");
+        var (service, renderer, body) = Avatar(shader);
+        var feathers = new Material(shader) { name = "Feathers" };
+        AssetDatabase.CreateAsset(feathers, Folder + "/feathers.mat");
+        string veins = VeinsTexture();
+        renderer.sharedMaterials = new[] { feathers };
+        Assert.IsTrue(service.SetDetailNormalMap(renderer, veins, false));
+        renderer.sharedMaterials = new[] { body };
+        Assert.IsTrue(service.SetDetailNormalMap(renderer, veins, false));
+        renderer.sharedMaterials = new[] { body, feathers };
+
+        service.RemoveDetailNormalMap(renderer, false);
+        service.RemoveVersionVeins();
+
+        foreach (var material in new[] { body, feathers })
+        {
+            Assert.IsNull(material.GetTexture("_DetailNormalMap"), material.name + " keeps the veins");
+            Assert.IsFalse(material.IsKeywordEnabled("MCB_ISSUE_DETAIL"), material.name);
+            Assert.IsFalse(MaterialService.HasVersionVeins(material), material.name);
+        }
+    }
+
     [Test] public void ALockedMaterialIsNotGivenVeinsThatCouldNotShow()
     {
         TestShader(PoiyomiLike, "poiyomi-like.shader");

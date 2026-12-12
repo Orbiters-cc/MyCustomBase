@@ -516,6 +516,14 @@ public partial class VersionActions
     }
 
     /// <summary>
+    /// Takes the previous install's "Face tracking" and "Blendshapes" warnings off MCB's window: they named the body that
+    /// was on the avatar then ("Ultirex V5's body" stayed after moving to V5.1).
+    /// </summary>
+    internal static void ForgetBodyWarnings(WarningsModule warnings) => warnings?.ClearTitled(BodyWarningTitles);
+
+    internal static readonly string[] BodyWarningTitles = { "Face tracking", "Blendshapes" };
+
+    /// <summary>
     /// Says, in MCB's window and in the issue reports, which blendshapes the avatar's face tracking and other animations moved
     /// that the version's body does not have.
     /// </summary>
@@ -531,7 +539,7 @@ public partial class VersionActions
                 // The panel's card is titled "Face tracking": its text does not say it again.
                 const string faceTracking = "Face tracking: ";
                 bool face = message.StartsWith(faceTracking, StringComparison.Ordinal);
-                session.warningsModule?.AddWarning(face ? message.Substring(faceTracking.Length) : message, MessageType.Warning, face ? "Face tracking" : "Blendshapes");
+                session.warningsModule?.AddWarning(face ? message.Substring(faceTracking.Length) : message, MessageType.Warning, face ? BodyWarningTitles[0] : BodyWarningTitles[1]);
             }
         }
         catch (Exception ex) { MCBLogger.LogWarning("[MCB] The blendshapes the avatar's animations move could not be checked: " + ex.Message); }
@@ -756,6 +764,8 @@ public partial class VersionActions
         var root = AvatarPaths.Root(session.customBaseTarget);
         bool preserveBlendshapeValues = session.customBaseTarget != null && session.customBaseTarget.preserveBlendshapeValuesOnVersionSwitch;
         var blendshapeSnapshot = preserveBlendshapeValues ? CaptureBlendshapeState(root) : null;
+        // What the previous body lacked is not this one's: said again below for the version going on, by its own name.
+        ForgetBodyWarnings(session.warningsModule);
         // What the avatar's face tracking and other animations move, to say which shapes the version's body lacks.
         List<DrivenBlendShapes.Driven> driven = null;
         if (!isReset)
