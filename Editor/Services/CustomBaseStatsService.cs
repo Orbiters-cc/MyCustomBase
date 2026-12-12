@@ -7,7 +7,6 @@ using System.Linq;
 using Orbiters.Toolkit.Editor.VRChat.Budget;
 using UnityEditor;
 using UnityEditor.Animations;
-using UnityEditorInternal;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.UIElements;
@@ -35,14 +34,20 @@ public static class CustomBaseStatsService
     internal const long MaxServerRamBytes = 8L * 1024L * 1024L * 1024L;
 
     /// <summary>
-    /// The most mesh data (vertices, indices and blendshapes, as held in memory) one mesh may have for MCB to measure its
-    /// download size. Unity copies and writes a mesh as one block: past 2 GiB it overflows and the editor crashes
-    /// (Ultirex V5.1's body: 129,368 vertices x 488 dense blendshapes = 2.4 GB). A measurement over the limit is skipped
-    /// and the download size is sent as missing; the counts and loaded mesh memory are still measured.
+    /// The largest file one temporary mesh may make for MCB to measure its download size. Unity writes a mesh asset in one
+    /// block and crashes past 2 GiB: in a Force Text project the text form is what counts, about four times the data
+    /// (Ultirex V5.1's body, 129,368 vertices x 503 blendshapes: 664 MB of data, about 2.3 GB of text, crashed Unity
+    /// 2022.3 in its YAML writer). Over the limit the download size is left out; the counts and loaded mesh memory are
+    /// still measured.
     /// </summary>
     internal const long MaxMeasurableMeshBytes = 1L << 30;
-    /// <summary>The most mesh data one measurement writes and bundles in all (the original and the custom base together).</summary>
+    /// <summary>The most mesh data (as held in memory) one measurement copies and bundles in all, original and custom together.</summary>
     internal const long MaxMeasurableTotalBytes = 2L << 30;
+    /// <summary>
+    /// A blendshape vertex written as text, at most: three vectors of up to 15-character floats plus its index and keys.
+    /// Unity's own files average about 150 bytes (Rexouium 1.6's body: 23 MB of data, 80.6 MB of text).
+    /// </summary>
+    internal const long TextBytesPerShapeVertex = 256L;
 
     // Test seams (null in production).
     internal static long? MaxMeasurableMeshBytesForTests;
@@ -495,8 +500,8 @@ public static class CustomBaseStatsService
         var tempReadableModels = new Dictionary<string, GameObject>(StringComparer.OrdinalIgnoreCase);
         var preparedOrig = new List<Mesh>();
         var preparedCustom = new List<Mesh>();
-        var origBytes = new List<long>();
-        var customBytes = new List<long>();
+        var origBytes = new List<MeshDataSize>();
+        var customBytes = new List<MeshDataSize>();
         var ownedClones = new List<Mesh>();
 
         try
@@ -526,7 +531,7 @@ public static class CustomBaseStatsService
                 customBytes);
 
             if (TryMeasureMeshBundles(new IReadOnlyList<Mesh>[] { preparedOrig, preparedCustom }, out long[] bundleSizes, out string bundleError,
-                    knownMeshBytes: new IReadOnlyList<long>[] { origBytes, customBytes }))
+                    knownMeshSizes: new IReadOnlyList<MeshDataSize>[] { origBytes, customBytes }))
             {
                 originalStats.downloadBytes = bundleSizes[0];
                 customStats.downloadBytes = bundleSizes[1];
@@ -975,7 +980,7 @@ public static class CustomBaseStatsService
         string tempReadableDir = null;
         var tempReadableModels = new Dictionary<string, GameObject>(StringComparer.OrdinalIgnoreCase);
         var preparedMeshes = new List<Mesh>();
-        var preparedBytes = new List<long>();
+        var preparedBytes = new List<MeshDataSize>();
         var ownedClones = new List<Mesh>();
 
         try
@@ -993,7 +998,7 @@ public static class CustomBaseStatsService
                 preparedBytes);
 
             if (TryMeasureMeshBundles(new IReadOnlyList<Mesh>[] { preparedMeshes }, out long[] sizes, out string bundleError,
-                    knownMeshBytes: new IReadOnlyList<long>[] { preparedBytes }))
+                    knownMeshSizes: new IReadOnlyList<MeshDataSize>[] { preparedBytes }))
             {
                 result.downloadBytes = sizes[0];
             }
@@ -1024,7 +1029,7 @@ public static class CustomBaseStatsService
         Dictionary<string, GameObject> tempReadableModels,
         List<Mesh> preparedMeshesForBundle,
         List<Mesh> ownedClones,
-        List<long> preparedMeshBytes = null)
+        List<MeshDataSize> preparedMeshSizes = null)
     {
         var result = new CustomBaseStatValues();
         long ramBytes = 0L;
@@ -1061,21 +1066,21 @@ public static class CustomBaseStatsService
             bool runtimeReadable = assumeReadable || originallyReadable;
             ramBytes += vertexBytes * (runtimeReadable ? 2L : 1L) + shapeRawBytes;
 
-            long wholeBytes = stripNonDynamicNormals && mesh.blendShapeCount > 0
-                ? vertexBytes + MeasureBlendShapeMemory(mesh, false, null)
-                : vertexBytes + shapeRawBytes;
-            if (stripNonDynamicNormals && mesh.blendShapeCount > 0 && wholeBytes <= MeasurableMeshLimit)
+            var whole = stripNonDynamicNormals && mesh.blendShapeCount > 0
+                ? new MeshDataSize(vertexBytes, MeasureBlendShapeMemory(mesh, false, null))
+                : new MeshDataSize(vertexBytes, shapeRawBytes);
+            if (stripNonDynamicNormals && mesh.blendShapeCount > 0 && whole.Written(WritesText) <= MeasurableMeshLimit)
             {
                 var strippedClone = CloneMeshWithStrippedNormals(mesh, keepDynamicNormalShape);
                 ownedClones.Add(strippedClone);
                 preparedMeshesForBundle.Add(strippedClone);
-                preparedMeshBytes?.Add(vertexBytes + shapeRawBytes);
+                preparedMeshSizes?.Add(new MeshDataSize(vertexBytes, shapeRawBytes));
             }
             else
             {
                 // Too large to copy: kept as it is, and the size check before bundling leaves the download size out.
                 preparedMeshesForBundle.Add(mesh);
-                preparedMeshBytes?.Add(wholeBytes);
+                preparedMeshSizes?.Add(whole);
             }
         }
 
@@ -1132,14 +1137,14 @@ public static class CustomBaseStatsService
     /// file lengths in bytes, and removes every temporary asset, meta file, and bundle folder.
     /// Meshes too large for Unity to copy and write safely, or meshes whose measurement stopped Unity before, are not
     /// measured: it returns false with the reason, and the caller sends the download size as missing.
-    /// <paramref name="knownMeshBytes"/> gives each mesh's data size when the caller has measured it already.
+    /// <paramref name="knownMeshSizes"/> gives each mesh's data size when the caller has measured it already.
     /// </summary>
     internal static bool TryMeasureMeshBundles(
         IReadOnlyList<IReadOnlyList<Mesh>> groups,
         out long[] bundleSizes,
         out string failureReason,
         bool showProgress = true,
-        IReadOnlyList<IReadOnlyList<long>> knownMeshBytes = null)
+        IReadOnlyList<IReadOnlyList<MeshDataSize>> knownMeshSizes = null)
     {
         failureReason = null;
         int groupCount = groups?.Count ?? 0;
@@ -1167,7 +1172,7 @@ public static class CustomBaseStatsService
         string fingerprint;
         try
         {
-            failureReason = OverMeasurableLimit(groups, knownMeshBytes, out fingerprint);
+            failureReason = OverMeasurableLimit(groups, knownMeshSizes, out fingerprint);
             if (failureReason == null && StoppedUnityBefore(fingerprint))
             {
                 failureReason = DownloadNotMeasured +
@@ -1216,11 +1221,10 @@ public static class CustomBaseStatsService
             var builds = new List<AssetBundleBuild>();
             var buildGroupIndices = new List<int>();
 
-            // Only these meshes are written and imported: never a project refresh, which could import the creator's other
-            // pending files or reload scripts mid-build, and never SaveAssets, which would write their unsaved assets.
-            // Written in Unity's binary format whatever the project's serialization mode: a text (YAML) mesh is about four
-            // times larger and Unity's text writer crashes on large ones. The bundle is built from the loaded mesh, so the
-            // format on disk does not change the measured size.
+            // Only these meshes are written and imported (CreateAsset): never a project refresh, which could import the
+            // creator's other pending files or reload scripts mid-build, and never SaveAssets, which would write their
+            // unsaved assets. They are written in the project's own format: a binary file imported into a Force Text
+            // project is rewritten as text on import anyway.
             for (int g = 0; g < groupCount; g++)
             {
                 var group = groups[g];
@@ -1242,15 +1246,8 @@ public static class CustomBaseStatsService
                     unpersistedClones.Add(clone);
 
                     string assetPath = MCBUtils.CombineUnityPath(tempAssetDir, $"g{g}_m{m}.asset");
-                    InternalEditorUtility.SaveToSerializedFileAndForget(new UnityEngine.Object[] { clone }, assetPath, false);
+                    AssetDatabase.CreateAsset(clone, assetPath);
                     unpersistedClones.Remove(clone);
-                    UnityEngine.Object.DestroyImmediate(clone);
-                    AssetDatabase.ImportAsset(assetPath, ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
-                    if (!File.Exists(Path.GetFullPath(assetPath)) || AssetDatabase.LoadAssetAtPath<Mesh>(assetPath) == null)
-                    {
-                        failureReason = $"Compressed mesh size could not be measured (the temporary copy of '{sourceMesh.name}' could not be written).";
-                        return false;
-                    }
                     assetNames.Add(assetPath);
                 }
 
@@ -1385,10 +1382,28 @@ public static class CustomBaseStatsService
     private static long MeasurableMeshLimit => MaxMeasurableMeshBytesForTests ?? MaxMeasurableMeshBytes;
     private static long MeasurableTotalLimit => MaxMeasurableTotalBytesForTests ?? MaxMeasurableTotalBytes;
 
-    /// <summary>A mesh's data as Unity holds it: vertices, indices, bind poses and blendshape deltas.</summary>
-    internal static long MeshDataBytes(Mesh mesh)
+    /// <summary>A mesh's data as Unity holds it: vertex streams, indices and bind poses; and blendshape deltas.</summary>
+    internal readonly struct MeshDataSize
     {
-        if (mesh == null) return 0L;
+        public readonly long Vertex;
+        public readonly long Shapes;
+        public MeshDataSize(long vertex, long shapes) { Vertex = vertex; Shapes = shapes; }
+        public long Data => Vertex + Shapes;
+        /// <summary>The asset file it makes, at most: as text, vertex data is written in hex and each blendshape vertex in words.</summary>
+        public long Written(bool text) => text ? Vertex * 2L + Shapes / 40L * TextBytesPerShapeVertex + 65536L : Data + 65536L;
+    }
+
+    /// <summary>Temporary meshes are written as text unless the project forces binary (Mixed keeps new text-mode files possible).</summary>
+    internal static bool WritesText => EditorSettings.serializationMode != SerializationMode.ForceBinary;
+
+    /// <summary>The asset file a temporary copy of <paramref name="mesh"/> makes, at most, in this project.</summary>
+    internal static long WrittenBytesEstimate(Mesh mesh) => SizeOf(mesh).Written(WritesText);
+
+    internal static long MeshDataBytes(Mesh mesh) => SizeOf(mesh).Data;
+
+    private static MeshDataSize SizeOf(Mesh mesh)
+    {
+        if (mesh == null) return default;
         long shapes;
         if (mesh.blendShapeCount == 0) shapes = 0L;
         else if (mesh.isReadable) shapes = MeasureBlendShapeMemory(mesh, false, null);
@@ -1399,7 +1414,7 @@ public static class CustomBaseStatsService
             for (int i = 0; i < mesh.blendShapeCount; i++) frames += mesh.GetBlendShapeFrameCount(i);
             shapes = frames * ((long)mesh.vertexCount * 40L + 64L);
         }
-        return VertexBytes(mesh) + shapes;
+        return new MeshDataSize(VertexBytes(mesh), shapes);
     }
 
     /// <summary>
@@ -1408,26 +1423,28 @@ public static class CustomBaseStatsService
     /// </summary>
     internal static string OverMeasurableLimit(
         IReadOnlyList<IReadOnlyList<Mesh>> groups,
-        IReadOnlyList<IReadOnlyList<long>> knownMeshBytes,
+        IReadOnlyList<IReadOnlyList<MeshDataSize>> knownMeshSizes,
         out string fingerprint)
     {
         var parts = new List<string>();
         long total = 0L;
         Mesh largest = null;
         long largestBytes = -1L;
+        bool text = WritesText;
         for (int g = 0; g < (groups?.Count ?? 0); g++)
         {
             var group = groups[g];
             if (group == null) continue;
-            var known = knownMeshBytes != null && g < knownMeshBytes.Count ? knownMeshBytes[g] : null;
+            var known = knownMeshSizes != null && g < knownMeshSizes.Count ? knownMeshSizes[g] : null;
             for (int m = 0; m < group.Count; m++)
             {
                 var mesh = group[m];
                 if (mesh == null) continue;
-                long bytes = known != null && m < known.Count && known.Count == group.Count ? known[m] : MeshDataBytes(mesh);
-                total += bytes;
+                var size = known != null && known.Count == group.Count ? known[m] : SizeOf(mesh);
+                long bytes = size.Written(text);
+                total += size.Data;
                 if (bytes > largestBytes) { largestBytes = bytes; largest = mesh; }
-                parts.Add($"{g}:{mesh.name}:{mesh.vertexCount}:{mesh.blendShapeCount}:{bytes}");
+                parts.Add($"{g}:{mesh.name}:{mesh.vertexCount}:{mesh.blendShapeCount}:{size.Data}");
             }
         }
         fingerprint = string.Join("|", parts);
@@ -1435,8 +1452,8 @@ public static class CustomBaseStatsService
         if (largest != null && largestBytes > MeasurableMeshLimit)
         {
             return DownloadNotMeasured +
-                $"the mesh '{largest.name}' holds {FormatMegabytes(largestBytes)} of mesh data ({largest.vertexCount:N0} vertices, " +
-                $"{largest.blendShapeCount:N0} blendshapes), more than the {FormatMegabytes(MeasurableMeshLimit)} MCB can measure without risking a Unity crash. " +
+                $"the mesh '{largest.name}' ({largest.vertexCount:N0} vertices, {largest.blendShapeCount:N0} blendshapes) would make a " +
+                $"{FormatMegabytes(largestBytes)} temporary file, more than the {FormatMegabytes(MeasurableMeshLimit)} Unity can write without risking a crash. " +
                 OtherFiguresSent;
         }
         if (total > MeasurableTotalLimit)

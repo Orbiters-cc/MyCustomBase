@@ -1259,17 +1259,18 @@ public class CustomBaseStatsTests
         }
     }
 
-    // Ultirex V5.1's body (129,368 vertices x 488 dense blendshapes, 2.4 GB of mesh data) crashed Unity in the YAML writer
-    // when MCB 1.15.0-1.15.2 copied and wrote it to measure its download size: the build died with the editor. A mesh over
-    // the limit is never copied, written or bundled; the counts and memory are still measured and the download is missing.
+    // Ultirex V5.1's body (129,368 vertices x 503 blendshapes: 664 MB of data, about 2.3 GB as text) crashed Unity in its
+    // YAML writer when MCB 1.15.0-1.15.2 wrote it as a temporary asset to measure its download size: the build died with the
+    // editor. A mesh over the limit is never copied, written or bundled; the counts and memory are still measured and the
+    // download size is missing.
     [Test]
     public void AMeshTooLargeToMeasureIsNeverCopiedAndItsDownloadSizeIsMissing()
     {
         var origMesh = MakeMesh("Body", quadCount: 10, subMeshCount: 1, blendShapeCount: 2, withNormalDeltas: false);
         var customMesh = MakeMesh("Body", quadCount: 40, subMeshCount: 2, blendShapeCount: 30, withNormalDeltas: true);
         created.Add(origMesh); created.Add(customMesh);
-        long customBytes = CustomBaseStatsService.MeshDataBytes(customMesh);
-        Assert.Greater(customBytes, CustomBaseStatsService.MeshDataBytes(origMesh));
+        long customBytes = CustomBaseStatsService.WrittenBytesEstimate(customMesh);
+        Assert.Greater(customBytes, CustomBaseStatsService.WrittenBytesEstimate(origMesh));
         CustomBaseStatsService.MaxMeasurableMeshBytesForTests = customBytes - 1;
         int builds = 0;
         CustomBaseStatsService.BundleBuilderForTests = (outDir, b, opts, target) => { builds++; return null; };
@@ -1324,63 +1325,45 @@ public class CustomBaseStatsTests
         StringAssert.Contains("together", reason);
     }
 
-    // Whatever the project's serialization mode, the temporary meshes go to disk in Unity's binary format: a text copy is
-    // about four times larger and Unity's text writer is what crashed.
+    // The limit is checked against what the temporary file would weigh, never less than the real file: a mesh with
+    // full-precision deltas on every vertex, written the way the measurement writes it, in this project's format.
     [Test]
-    public void TemporaryMeshesAreWrittenInBinaryAndTheMeasuringRecordIsGoneAfterwards()
+    public void TheWrittenSizeEstimateIsNeverBelowTheRealFileAndTheMeasuringRecordIsGoneAfterwards()
     {
-        var mesh = MakeMesh("Body", quadCount: 12, subMeshCount: 1, blendShapeCount: 3, withNormalDeltas: true);
+        var mesh = MakeMesh("Body", quadCount: 250, subMeshCount: 2, blendShapeCount: 4, withNormalDeltas: true);
         created.Add(mesh);
+        int n = mesh.vertexCount;
+        var rng = new System.Random(7);
+        float Noise() => (float)((rng.NextDouble() - 0.5) * 0.000246813579);
+        var dv = new Vector3[n]; var dn = new Vector3[n]; var dt = new Vector3[n];
+        for (int shape = 0; shape < 3; shape++)
+        {
+            for (int v = 0; v < n; v++)
+            {
+                dv[v] = new Vector3(Noise(), Noise(), Noise());
+                dn[v] = new Vector3(Noise(), Noise(), Noise());
+                dt[v] = new Vector3(Noise(), Noise(), Noise());
+            }
+            mesh.AddBlendShapeFrame("Noisy" + shape, 100f, dv, dn, dt);
+        }
+        long estimate = CustomBaseStatsService.WrittenBytesEstimate(mesh);
+
         string recording = Path.Combine(CustomBaseStatsService.MeasuringRecordFolderForTests, "BaseStatsMeasuring.txt");
-        string head = null; bool recordedWhileMeasuring = false; Mesh written = null;
+        long written = -1; bool recordedWhileMeasuring = false;
         CustomBaseStatsService.BundleBuilderForTests = (outDir, builds, opts, target) =>
         {
-            string path = builds[0].assetNames[0];
-            var bytes = File.ReadAllBytes(Path.GetFullPath(path));
-            head = System.Text.Encoding.ASCII.GetString(bytes, 0, Math.Min(5, bytes.Length));
-            written = AssetDatabase.LoadAssetAtPath<Mesh>(path);
+            written = new FileInfo(Path.GetFullPath(builds[0].assetNames[0])).Length;
             recordedWhileMeasuring = File.Exists(recording);
             return null;
         };
 
         CustomBaseStatsService.TryMeasureMeshBundles(new IReadOnlyList<Mesh>[] { new[] { mesh } }, out _, out _, showProgress: false);
 
-        Assert.IsNotNull(head, "Nothing was handed to the bundle build.");
-        Assert.AreNotEqual("%YAML", head, "The temporary mesh was written as text.");
-        Assert.IsNotNull(written, "The temporary mesh could not be loaded back.");
+        Assert.Greater(written, 0, "Nothing was handed to the bundle build.");
+        Assert.GreaterOrEqual(estimate, written, $"Estimated {estimate} bytes for a {written}-byte file ({EditorSettings.serializationMode}).");
+        Assert.Less(estimate, written * 3, "The estimate is so high it would refuse ordinary bases.");
         Assert.IsTrue(recordedWhileMeasuring, "No record says a measurement is running.");
         Assert.IsFalse(File.Exists(recording), "The record outlived the measurement.");
-    }
-
-    // The format on disk does not change the measured size: the same bundle as from the mesh saved by CreateAsset (1.15.2).
-    [Test]
-    public void ATemporaryBinaryMeshGivesTheSameBundleAsTheMeshSavedTheOldWay()
-    {
-        var mesh = MakeMesh("Body", quadCount: 24, subMeshCount: 2, blendShapeCount: 5, withNormalDeltas: true);
-        created.Add(mesh);
-        Assert.IsTrue(CustomBaseStatsService.TryMeasureMeshBundles(new IReadOnlyList<Mesh>[] { new[] { mesh } },
-            out long[] measured, out string reason, showProgress: false), reason);
-
-        string dir = MCBUtils.CombineUnityPath(MCBUtils.ASSETS_BASE_FOLDER, "generated", "statsBundleTemp", "work");
-        string outDir = Path.Combine(Path.GetTempPath(), "mcb_stats_ref_" + Guid.NewGuid().ToString("N"));
-        createdDiskDirs.Add(outDir);
-        try
-        {
-            typeof(CustomBaseStatsService).GetMethod("EnsureUnityAssetFolder", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)
-                .Invoke(null, new object[] { dir });
-            var copy = UnityEngine.Object.Instantiate(mesh);
-            copy.name = mesh.name;
-            string path = dir + "/g0_m0.asset";
-            AssetDatabase.CreateAsset(copy, path);
-            Directory.CreateDirectory(outDir);
-            BuildPipeline.BuildAssetBundles(outDir, new[] { new AssetBundleBuild { assetBundleName = "mcb_stats_0.ab", assetNames = new[] { path } } },
-                BuildAssetBundleOptions.ForceRebuildAssetBundle, EditorUserBuildSettings.activeBuildTarget);
-            Assert.AreEqual(new FileInfo(Path.Combine(outDir, "mcb_stats_0.ab")).Length, measured[0]);
-        }
-        finally
-        {
-            CustomBaseStatsService.CleanUpInterruptedMeasurements();
-        }
     }
 
     // If Unity dies while measuring anyway, the next editor start finds the record: those meshes are not measured again,
