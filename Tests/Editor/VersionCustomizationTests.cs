@@ -543,7 +543,7 @@ public class VersionCustomizationTests
             var avatar = Own(new GameObject("Failing step test"));
             LogAssert.Expect(LogType.Exception, new System.Text.RegularExpressions.Regex("controller is read-only"));
             LogAssert.Expect(LogType.Error, new System.Text.RegularExpressions.Regex(
-                "The build stopped while MCB was locking the version's modes.*controller is read-only.*Nothing was uploaded.*pick the modes again in MCB"));
+                "The build stopped while MCB was locking the version's modes[^:]*: the controller is read-only.*Nothing was uploaded.*pick the modes again in MCB"));
             Assert.That(McbBuildSteps.Run(Lock, avatar), Is.False);
         }
         finally { McbBuildSteps.ShowFailures = shown; }

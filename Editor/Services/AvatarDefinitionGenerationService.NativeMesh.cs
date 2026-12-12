@@ -44,6 +44,9 @@ public static partial class AvatarDefinitionGenerationService
                 transforms.Add(path, transform);
             }
             PoseAtBind(root.transform, transforms, payload.renderers);
+            var parents = transforms.Values.Where(t => t != root.transform && t.parent != null)
+                .GroupBy(t => t.name).ToDictionary(g => g.Key, g => g.First().parent == root.transform ? null : g.First().parent.name);
+            description.human = WithUpperChest(description.human, name => parents.TryGetValue(name, out var parent) ? parent : null);
             if (!TryBuildPoseCorrectedSkeleton(root, description.human, out var skeleton, out var reason))
                 throw new InvalidDataException("Cannot create the native mesh humanoid pose: " + reason);
             description.skeleton = skeleton;
@@ -57,6 +60,27 @@ public static partial class AvatarDefinitionGenerationService
             return avatar;
         }
         finally { Object.DestroyImmediate(root); }
+    }
+
+    /// <summary>
+    /// The avatar's mapping on the version's skeleton, with the upper chest the version adds. Ultirex V5 (a Rexouium 1.6
+    /// skeleton) hangs the neck and both shoulders on "ChestUp", a child of "Chest"; Rexouium 1.7's mapping has no upper
+    /// chest, and VRChat refuses an avatar whose neck and shoulders are not children of the chest or upper chest ("Spine
+    /// hierarchy incorrect"). When the upper chest is unmapped and the neck and both shoulders share a parent that is a
+    /// child of the chest, that parent is the upper chest. Any other mapping is returned unchanged.
+    /// </summary>
+    internal static HumanBone[] WithUpperChest(HumanBone[] human, Func<string, string> parentOf)
+    {
+        if (human == null || parentOf == null) return human;
+        string Bone(HumanBodyBones role) => human.Where(h => h.humanName == HumanTrait.BoneName[(int)role]).Select(h => h.boneName).FirstOrDefault();
+        if (Bone(HumanBodyBones.UpperChest) != null) return human;
+        string chest = Bone(HumanBodyBones.Chest), neck = Bone(HumanBodyBones.Neck);
+        string left = Bone(HumanBodyBones.LeftShoulder), right = Bone(HumanBodyBones.RightShoulder);
+        if (chest == null || neck == null || left == null || right == null) return human;
+        string upper = parentOf(neck);
+        if (upper == null || upper == chest || parentOf(upper) != chest || parentOf(left) != upper || parentOf(right) != upper) return human;
+        if (human.Any(h => h.boneName == upper)) return human;
+        return human.Append(new HumanBone { humanName = HumanTrait.BoneName[(int)HumanBodyBones.UpperChest], boneName = upper, limit = new HumanLimit { useDefaultValues = true } }).ToArray();
     }
 
     // A model exported from a posed armature (Ultirex 5.1, legs spread 26° in a star pose) keeps that pose in its node
@@ -123,7 +147,7 @@ public static partial class AvatarDefinitionGenerationService
         // The avatar's own armature, when named otherwise than the payload's.
         var own = OwnSkeleton.ForAvatar(root).Armature;
         string armatureName = own != null && !payload.bones.Any(b => b.path == own.name) ? own.name : null;
-        string key = MCBUtils.PathHash(Hash128.Compute("native-humanoid-3|" + (armatureName == null ? "" : armatureName + "|") + MappingKey(description)).ToString());
+        string key = MCBUtils.PathHash(Hash128.Compute("native-humanoid-4|" + (armatureName == null ? "" : armatureName + "|") + MappingKey(description)).ToString());
         string payloadPath = AssetDatabase.GetAssetPath(payload);
         string path = string.IsNullOrEmpty(payloadPath) ? null :
             Path.ChangeExtension(payloadPath, null) + ".humanoid-" + key + ".asset";

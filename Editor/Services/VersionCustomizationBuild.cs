@@ -366,7 +366,9 @@ internal static class McbBuildSteps
             case nameof(VersionCustomizationBuild.Apply): doing = "finishing the custom base (twist bones, unused blendshapes, physics)"; break;
             default: doing = what; break;
         }
-        string cause = ex.GetBaseException().Message;
+        string cause = ex.GetBaseException().Message?.Trim() ?? "";
+        // It follows a colon: "settings: the recorded…" (a name such as "VRCFury" keeps its capital).
+        if (cause.Length > 1 && char.IsUpper(cause[0]) && char.IsLower(cause[1])) cause = char.ToLowerInvariant(cause[0]) + cause.Substring(1);
         return "[MCB] The build stopped while MCB was " + doing + ": " + (string.IsNullOrEmpty(cause) ? ex.GetType().Name : cause.TrimEnd('.')) +
                ". Nothing was uploaded and the avatar in the scene is unchanged: " + retry + ". If it stops again, send this message on Orbiters' Discord.";
     }

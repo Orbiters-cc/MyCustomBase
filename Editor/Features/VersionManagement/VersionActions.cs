@@ -524,7 +524,10 @@ public partial class VersionActions
             foreach (string message in DrivenBlendShapes.Messages(lost, title))
             {
                 MCBLogger.LogWarning("[MCB] " + message);
-                session.warningsModule?.AddWarning(message, MessageType.Warning, message.StartsWith("Face tracking") ? "Face tracking" : "Blendshapes");
+                // The panel's card is titled "Face tracking": its text does not say it again.
+                const string faceTracking = "Face tracking: ";
+                bool face = message.StartsWith(faceTracking, StringComparison.Ordinal);
+                session.warningsModule?.AddWarning(face ? message.Substring(faceTracking.Length) : message, MessageType.Warning, face ? "Face tracking" : "Blendshapes");
             }
         }
         catch (Exception ex) { MCBLogger.LogWarning("[MCB] The blendshapes the avatar's animations move could not be checked: " + ex.Message); }
