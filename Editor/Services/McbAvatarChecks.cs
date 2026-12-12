@@ -15,6 +15,15 @@ using Orbiters.Toolkit.Editor.VRChat.Build;
 /// - objects left by UltiPaw (MCB's earlier version) next to MCB's own, which set the same blendshapes twice: VRCFury
 ///   refuses to build such an avatar.
 /// </summary>
+/// <summary>
+/// Something on the person's avatar that they change themselves (its rig), not a fault of MCB: said to them in words and
+/// recorded as an event, never sent as an error report.
+/// </summary>
+internal sealed class AvatarProblemException : InvalidOperationException
+{
+    public AvatarProblemException(string message) : base(message) { }
+}
+
 internal static class McbAvatarChecks
 {
     /// <summary>UltiPaw's names for what MCB now calls "mcb logic" and "mcb sliders" (MCB 1.5.1 and before).</summary>
@@ -143,7 +152,7 @@ internal static class McbAvatarChecks
     {
         if (avatar == null) return;
         var problems = LogicObjects(avatar.transform).SelectMany(logic => RigProblems(avatar.transform, logic)).Distinct().ToList();
-        if (problems.Count > 0) throw new InvalidOperationException(string.Join(" ", problems));
+        if (problems.Count > 0) throw new AvatarProblemException(string.Join(" ", problems));
     }
 
     // ---- UltiPaw's objects next to MCB's ----

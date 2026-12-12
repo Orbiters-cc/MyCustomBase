@@ -343,12 +343,22 @@ internal static class McbBuildSteps
         try { step(avatar); return true; }
         catch (Exception ex)
         {
-            Debug.LogException(ex);
             string message = Failure(step.Method.Name, ex);
-            // To Orbiters' issue reports with its cause (Debug.LogException alone never reached them), and to the console
-            // (MCBLogger writes there only when its console output is on).
-            MCBLogger.LogError(message, avatar);
-            if (!MCBLogger.IsEnabled()) Debug.LogError(message, avatar);
+            if (ex.GetBaseException() is AvatarProblemException)
+            {
+                // The person's avatar needs a change (its rig): said in the console and the window, recorded as an event
+                // (fixed words, nothing of the avatar), not sent as an error of MCB's.
+                Debug.Log(message, avatar);
+                EditorIssueReporter.Reporter.Event("Build stopped for the avatar to change: " + step.Method.Name);
+            }
+            else
+            {
+                Debug.LogException(ex);
+                // To Orbiters' issue reports with its cause (Debug.LogException alone never reached them), and to the console
+                // (MCBLogger writes there only when its console output is on).
+                MCBLogger.LogError(message, avatar);
+                if (!MCBLogger.IsEnabled()) Debug.LogError(message, avatar);
+            }
             if (ShowFailures) EditorUtility.DisplayDialog("MCB stopped the build", message.Substring("[MCB] ".Length), "OK");
             return false;
         }

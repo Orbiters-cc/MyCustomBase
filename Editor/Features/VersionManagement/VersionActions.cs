@@ -254,7 +254,7 @@ public partial class VersionActions
             // Before anything changes: a rig the version's logic cannot follow would install fine and stop every build.
             var logicPrefab = FileManagerService.PreparedLogicPrefab(MCBUtils.GetLogicPackagePath(version));
             var rig = logicPrefab != null ? McbAvatarChecks.RigProblems(AvatarPaths.Root(session.customBaseTarget), logicPrefab.transform) : new List<string>();
-            if (rig.Count > 0) throw new InvalidOperationException(string.Join(" ", rig));
+            if (rig.Count > 0) throw new AvatarProblemException(string.Join(" ", rig));
             foreach (var patch in version.versionFiles ?? Array.Empty<ModelFileData>())
             {
                 if (patch == null || !string.Equals(patch.role, "PATCH", StringComparison.OrdinalIgnoreCase) ||
@@ -957,7 +957,9 @@ public partial class VersionActions
         if (operationException != null)
         {
             profile.Mark("Model patch/reset failed");
-            MCBLogger.LogError($"[MCB] Operation failed: {operationException.Message}");
+            // A rig the person fixes is said to them (below), not an error of MCB's.
+            if (operationException.GetBaseException() is AvatarProblemException) MCBLogger.Log($"[MCB] Operation stopped: {operationException.Message}");
+            else MCBLogger.LogError($"[MCB] Operation failed: {operationException.Message}");
             session.warningsModule?.AddWarning(LeftUnchanged(operationException.Message), MessageType.Error, isReset ? "Reset failed" : "Apply failed");
             failureShown = true;
             if (activeTransitionRollback != null)

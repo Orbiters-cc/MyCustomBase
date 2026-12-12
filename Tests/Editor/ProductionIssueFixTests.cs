@@ -4,6 +4,7 @@ using System.Linq;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
+using UnityEngine.TestTools;
 using Object = UnityEngine.Object;
 
 /// <summary>
@@ -130,9 +131,25 @@ public sealed class ProductionIssueFixTests
         Assert.AreEqual(1, problems.Count);
         StringAssert.Contains("not set to Humanoid", problems[0]);
         StringAssert.Contains("Rig > Animation Type to Humanoid", problems[0]);
-        var thrown = Assert.Throws<InvalidOperationException>(() => McbAvatarChecks.CheckRig(avatar));
+        var thrown = Assert.Throws<AvatarProblemException>(() => McbAvatarChecks.CheckRig(avatar));
         StringAssert.Contains("Chest", thrown.Message);
         StringAssert.Contains("checking your avatar's rig", McbBuildSteps.Failure(nameof(McbAvatarChecks.CheckRig), thrown));
+    }
+
+    [Test] public void ARigToFixStopsTheBuildWithoutAnErrorReport()
+    {
+        var avatar = Avatar(humanoid: false, chest: true);
+        Logic(avatar.transform, McbAvatarChecks.OldLogicName, humanoidLink: true);
+        bool shown = McbBuildSteps.ShowFailures;
+        McbBuildSteps.ShowFailures = false;
+        try
+        {
+            // Said at Info level (the console and the report trail), never an exception or an error: only the expected line.
+            LogAssert.Expect(LogType.Log, new System.Text.RegularExpressions.Regex("The build stopped while MCB was checking your avatar's rig.*Rig > Animation Type to Humanoid.*once the rig is fixed"));
+            Assert.That(McbBuildSteps.Run(McbAvatarChecks.CheckRig, avatar), Is.False);
+            LogAssert.NoUnexpectedReceived();
+        }
+        finally { McbBuildSteps.ShowFailures = shown; }
     }
 
     [Test] public void AHumanoidWithoutAChestIsSaidWithWhatToMap()
