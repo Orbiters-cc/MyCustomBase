@@ -1452,7 +1452,7 @@ public static class CustomBaseStatsService
         if (largest != null && largestBytes > MeasurableMeshLimit)
         {
             return DownloadNotMeasured +
-                $"the mesh '{largest.name}' ({largest.vertexCount:N0} vertices, {largest.blendShapeCount:N0} blendshapes) would make a " +
+                $"the mesh '{ShownName(largest)}' ({largest.vertexCount:N0} vertices, {largest.blendShapeCount:N0} blendshapes) would make a " +
                 $"{FormatMegabytes(largestBytes)} temporary file, more than the {FormatMegabytes(MeasurableMeshLimit)} Unity can write without risking a crash. " +
                 OtherFiguresSent;
         }
@@ -1463,6 +1463,16 @@ public static class CustomBaseStatsService
                 "MCB can measure without risking a Unity crash. " + OtherFiguresSent;
         }
         return null;
+    }
+
+    // A version's generated mesh is named "<renderer>_raw:<hash>": the creator knows it by the renderer's name.
+    internal static string ShownName(Mesh mesh)
+    {
+        string name = mesh?.name ?? "";
+        int colon = name.IndexOf(':');
+        if (colon > 0) name = name.Substring(0, colon);
+        if (name.EndsWith("_raw", StringComparison.Ordinal) && name.Length > 4) name = name.Substring(0, name.Length - 4);
+        return name;
     }
 
     private static string FormatMegabytes(long bytes) =>

@@ -1291,6 +1291,7 @@ public class CustomBaseStatsTests
         StringAssert.StartsWith(CustomBaseStatsService.DownloadNotMeasured, reason);
         StringAssert.Contains("'Body'", reason);
         StringAssert.Contains("30 blendshapes", reason);
+        Assert.AreEqual("Body", CustomBaseStatsService.ShownName(new Mesh { name = "Body_raw:aa1700e5" }));
 
         // The window says it, and the server is sent no download size at all (missing, never zero).
         var stats = CustomBaseStats.FromComparison(orig, custom);

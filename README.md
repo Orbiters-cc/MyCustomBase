@@ -1,5 +1,15 @@
 # My Custom Base (MCB) by Enzo
 
+## 1.15.3 — 2026-12-12
+
+- **Fixed: building a version of a very large custom base made Unity crash.** Measuring the base stats of a body with a
+  lot of blendshape data (Ultirex V5.1: about 130,000 vertices and 500 blendshapes) stopped Unity while it measured the
+  download size. The download size of such a base is now left out, with a line in MCB's window saying why, and the build
+  and upload go on. The blendshape, triangle, material and mesh memory figures are still measured and sent, and the asset
+  page simply shows no download size.
+- If Unity ever stops while MCB measures a base, MCB does not measure those meshes again: the next build goes through
+  without a download size.
+
 ## 1.15.2 — 2026-12-12
 
 - **Custom veins switch off everywhere.** Switching custom veins off now takes them off every material of the body
