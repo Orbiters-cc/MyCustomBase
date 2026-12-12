@@ -156,12 +156,42 @@ public sealed class ProductionIssueFixTests
     {
         var avatar = Avatar(humanoid: true, chest: false);
         var logic = Logic(avatar.transform, MCBLogicPrefabService.LogicRootName, humanoidLink: true);
-
-        var problems = McbAvatarChecks.RigProblems(avatar.transform, logic);
+        // As with a VRCFury that has no bone fallbacks: there a missing Chest stops its build.
+        var fallbacks = McbAvatarChecks.FallbacksMethod;
+        McbAvatarChecks.FallbacksMethod = null;
+        List<string> problems;
+        try { problems = McbAvatarChecks.RigProblems(avatar.transform, logic); }
+        finally { McbAvatarChecks.FallbacksMethod = fallbacks; }
 
         Assert.AreEqual(1, problems.Count);
         StringAssert.Contains("has no Chest bone", problems[0]);
         StringAssert.Contains("Rig > Configure", problems[0]);
+    }
+
+    [Test] public void AHumanoidWithoutAChestBuildsWhereVrcFuryFallsBackToTheSpine()
+    {
+        // VRCFury's Armature Link tries Spine, then Hips, when the rig has no Chest: MCB must not stop that build.
+        if (McbAvatarChecks.FallbacksMethod == null) Assert.Ignore("This VRCFury has no bone fallbacks.");
+        var avatar = Avatar(humanoid: true, chest: false);
+        var logic = Logic(avatar.transform, MCBLogicPrefabService.LogicRootName, humanoidLink: true);
+        // A plain humanoid link (no offset path under the bone): the one VRCFury gives fallbacks to.
+        var component = logic.GetComponentsInChildren<Component>(true).First(c => c != null && c.GetType().FullName == "VF.Model.VRCFury");
+        var content = component.GetType().GetField("content").GetValue(component);
+        var link = ((System.Collections.IList)content.GetType().GetField("linkTo").GetValue(content))[0];
+        link.GetType().GetField("offset").SetValue(link, "");
+
+        CollectionAssert.IsEmpty(McbAvatarChecks.RigProblems(avatar.transform, logic));
+        Assert.DoesNotThrow(() => McbAvatarChecks.CheckRig(avatar));
+    }
+
+    [Test] public void ALogicLeftOutOfBuildsIsNotChecked()
+    {
+        // VRCFury removes EditorOnly objects before it reads their links: an old logic tagged so never stops a build.
+        var avatar = Avatar(humanoid: false, chest: true);
+        var logic = Logic(avatar.transform, McbAvatarChecks.OldLogicName, humanoidLink: true);
+        logic.gameObject.tag = "EditorOnly";
+
+        Assert.DoesNotThrow(() => McbAvatarChecks.CheckRig(avatar));
     }
 
     [Test] public void ARigWithTheBonesTheLogicFollowsPasses()
@@ -233,6 +263,27 @@ public sealed class ProductionIssueFixTests
         Assert.IsNull(avatar.transform.Find("UltiPaw Sliders"));
         Undo.PerformUndo();
         Assert.IsNotNull(avatar.transform.Find("UltiPaw Sliders"), "Undo brings it back.");
+    }
+
+    [Test] public void UltiPawObjectsInsideTheAvatarsPrefabAreLeftOutNotDeleted()
+    {
+        // Unity cannot delete an object that is part of a prefab instance: the install and the window's button threw.
+        var source = new GameObject("Avatar");
+        Child(source, "ultipaw sliders"); Child(source, VRCFuryService.SLIDERS_GAMEOBJECT_NAME);
+        var prefab = PrefabUtility.SaveAsPrefabAsset(source, Folder + "/avatar.prefab");
+        Object.DestroyImmediate(source);
+        var avatar = Own((GameObject)PrefabUtility.InstantiatePrefab(prefab));
+        var old = avatar.transform.Find("ultipaw sliders").gameObject;
+
+        Undo.IncrementCurrentGroup();
+        Assert.AreEqual(1, McbAvatarChecks.RemoveUltiPawLeftovers(avatar.transform));
+
+        Assert.AreEqual("EditorOnly", old.tag, "left out of every build");
+        Assert.IsFalse(old.activeSelf);
+        CollectionAssert.IsEmpty(McbAvatarChecks.UltiPawLeftovers(avatar.transform), "the window's card goes away");
+        Undo.PerformUndo();
+        Assert.AreEqual("Untagged", old.tag, "Undo brings it back");
+        Assert.IsTrue(old.activeSelf);
     }
 
     // ---- 3. What MCB's window says when a material cannot take veins ----

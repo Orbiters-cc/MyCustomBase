@@ -87,10 +87,32 @@ internal static class McbAvatarChecks
                         targets.AddRange(fallbacks.Select(f => new LinkTarget { humanoid = true, bone = f }));
                 }
             }
+            // VRCFury (since its link list) also tries the bones above the first humanoid target without an offset path
+            // (Chest, then Spine, then Hips): a rig without that bone still builds there.
+            var first = targets.FirstOrDefault(t => t.humanoid && string.IsNullOrWhiteSpace(t.path));
+            if (first.humanoid) targets.AddRange(VrcFuryFallbacks(first.bone).Select(bone => new LinkTarget { humanoid = true, bone = bone }));
             if (targets.Count > 0) result.Add(targets);
         }
         return result;
     }
+
+    /// <summary>
+    /// The bones VRCFury's Armature Link tries after a humanoid bone the rig lacks (its FallbackBoneUtils), so MCB never stops
+    /// a build VRCFury would finish. Empty with a VRCFury that has no fallbacks: there a missing bone stops its build.
+    /// </summary>
+    internal static IEnumerable<HumanBodyBones> VrcFuryFallbacks(HumanBodyBones bone)
+    {
+        if (FallbacksMethod == null) return Enumerable.Empty<HumanBodyBones>();
+        try { return ((IEnumerable<HumanBodyBones>)FallbacksMethod.Invoke(null, new object[] { bone })).ToList(); }
+        catch (Exception) { return Enumerable.Empty<HumanBodyBones>(); }
+    }
+
+    /// <summary>Tests: VRCFury's fallback lookup (null as with a VRCFury that has none).</summary>
+    internal static System.Reflection.MethodInfo FallbacksMethod = AppDomain.CurrentDomain.GetAssemblies()
+        .Select(assembly => assembly.GetType("VF.Utils.FallbackBoneUtils", false))
+        .FirstOrDefault(type => type != null)
+        ?.GetMethod("GetFallbacks", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic,
+            null, new[] { typeof(HumanBodyBones) }, null);
 
     /// <summary>
     /// What the avatar lacks for the Armature Links of <paramref name="logicRoot"/> (a version's logic, its prefab or the
@@ -151,8 +173,17 @@ internal static class McbAvatarChecks
     internal static void CheckRig(GameObject avatar)
     {
         if (avatar == null) return;
-        var problems = LogicObjects(avatar.transform).SelectMany(logic => RigProblems(avatar.transform, logic)).Distinct().ToList();
+        // VRCFury removes EditorOnly objects before it reads their Armature Links: a logic left out that way is not checked.
+        var problems = LogicObjects(avatar.transform).Where(logic => !InsideEditorOnly(logic, avatar.transform))
+            .SelectMany(logic => RigProblems(avatar.transform, logic)).Distinct().ToList();
         if (problems.Count > 0) throw new AvatarProblemException(string.Join(" ", problems));
+    }
+
+    private static bool InsideEditorOnly(Transform t, Transform root)
+    {
+        for (; t != null && t != root; t = t.parent)
+            if (t.CompareTag("EditorOnly")) return true;
+        return false;
     }
 
     // ---- UltiPaw's objects next to MCB's ----
@@ -172,7 +203,8 @@ internal static class McbAvatarChecks
         {
             bool mcb = children.Any(t => string.Equals(t.name, now, StringComparison.OrdinalIgnoreCase));
             if (!all && !mcb) continue;
-            result.AddRange(children.Where(t => string.Equals(t.name, old, StringComparison.OrdinalIgnoreCase)).Select(t => t.gameObject));
+            // One already tagged EditorOnly is out of every build (and is how one inside the avatar's prefab is removed).
+            result.AddRange(children.Where(t => string.Equals(t.name, old, StringComparison.OrdinalIgnoreCase) && !t.CompareTag("EditorOnly")).Select(t => t.gameObject));
         }
         return result;
     }
@@ -191,6 +223,17 @@ internal static class McbAvatarChecks
         var leftovers = UltiPawLeftovers(avatarRoot, all);
         foreach (var leftover in leftovers)
         {
+            // Part of the avatar's prefab (not added in the scene): Unity cannot delete it there. It is switched off and
+            // tagged EditorOnly instead, which leaves it out of every build just the same (Undo brings it back).
+            if (PrefabUtility.IsPartOfPrefabInstance(leftover) && !PrefabUtility.IsAddedGameObjectOverride(leftover)
+                && PrefabUtility.GetOutermostPrefabInstanceRoot(leftover) != leftover)
+            {
+                Undo.RecordObject(leftover, "Remove UltiPaw's old objects");
+                leftover.tag = "EditorOnly";
+                leftover.SetActive(false);
+                MCBLogger.Log($"[MCB] Left “{leftover.name}”, left by UltiPaw (MCB's earlier version), out of the avatar's builds: it is part of the avatar's prefab.");
+                continue;
+            }
             MCBLogger.Log($"[MCB] Removed “{leftover.name}”, left by UltiPaw (MCB's earlier version), from the avatar.");
             Undo.DestroyObjectImmediate(leftover);
         }

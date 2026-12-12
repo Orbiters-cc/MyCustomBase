@@ -411,7 +411,11 @@ public class MCBEditor : UnityEditor.Editor
             var notice = CreateStatusMessage("Left over from UltiPaw", McbAvatarChecks.LeftoversNotice(leftovers), HelpBoxMessageType.Warning);
             var remove = AvatarOptionsModule.CreateOptionButton("Remove the old objects", () =>
             {
+                // One Undo step for every object removed.
+                Undo.IncrementCurrentGroup();
+                Undo.SetCurrentGroupName("Remove UltiPaw's old objects");
                 McbAvatarChecks.RemoveUltiPawLeftovers(AvatarPaths.Root(customBaseTarget));
+                Undo.CollapseUndoOperations(Undo.GetCurrentGroup());
                 RefreshStatusMessagesUIToolkit();
             });
             remove.AddToClassList("mcb-status-message__action");
