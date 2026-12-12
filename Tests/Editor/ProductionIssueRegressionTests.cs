@@ -141,6 +141,7 @@ public sealed class ProductionIssueRegressionTests
     {
         _MainTex (""Main"", 2D) = ""white"" {}
         [HideInInspector][ThryToggle(MCB_ISSUE_DETAIL)]_DetailEnabled (""Enable"", Float) = 0
+        [Toggle(MCB_ISSUE_OWN)]_OwnFeature (""Own feature"", Float) = 0
         _DetailNormalMap (""Detail Normal"", 2D) = ""bump"" {}
         _DetailNormalMapScale (""Intensity"", Range(0, 10)) = 1
     }
@@ -152,6 +153,7 @@ public sealed class ProductionIssueRegressionTests
             #pragma vertex vert
             #pragma fragment frag
             #pragma shader_feature MCB_ISSUE_DETAIL
+            #pragma shader_feature MCB_ISSUE_OWN
             #include ""UnityCG.cginc""
             float4 vert(float4 v : POSITION) : SV_POSITION { return UnityObjectToClipPos(v); }
             fixed4 frag() : SV_Target
@@ -225,6 +227,21 @@ public sealed class ProductionIssueRegressionTests
         Assert.IsFalse(material.IsKeywordEnabled("MCB_ISSUE_DETAIL"));
         Assert.AreEqual(0f, material.GetFloat("_DetailEnabled"));
         Assert.IsFalse(MaterialService.HasVersionVeins(material));
+    }
+
+    [Test] public void SwitchingVeinsOffKeepsAFeatureThePersonSwitchedSince()
+    {
+        // The restore put the whole keyword list of before the install back: a feature switched on since went dark.
+        var (service, renderer, material) = Avatar(TestShader(PoiyomiLike, "poiyomi-like.shader"));
+        Assert.IsTrue(service.SetDetailNormalMap(renderer, VeinsTexture(), false));
+        material.SetFloat("_OwnFeature", 1f);
+        material.EnableKeyword("MCB_ISSUE_OWN");
+
+        Assert.IsTrue(service.RemoveDetailNormalMap(renderer, false));
+
+        Assert.IsFalse(material.IsKeywordEnabled("MCB_ISSUE_DETAIL"), "the veins' keyword goes back");
+        Assert.IsTrue(material.IsKeywordEnabled("MCB_ISSUE_OWN"), "the person's own feature stays on");
+        Assert.AreEqual(1f, material.GetFloat("_OwnFeature"));
     }
 
     [Test] public void SwitchingVeinsOffTakesThemOffEveryMaterialOfTheBody()

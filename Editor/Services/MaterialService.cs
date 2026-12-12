@@ -161,6 +161,9 @@ public class MaterialService
         if (string.IsNullOrEmpty(json)) return false;
         var before = JsonUtility.FromJson<VeinsBefore>(json);
         Undo.RecordObject(material, "MCB Restore Material");
+        // Only the keywords veins switch go back to the record: one the person switched since (a feature of their own
+        // turned on or off after the install) stays as it is now.
+        var keywords = KeywordsBeforeVeins(material, before.keywords);
         for (int i = 0; i < before.textures.Count; i++)
         {
             Texture texture = null;
@@ -174,14 +177,14 @@ public class MaterialService
         }
         for (int i = 0; i < before.floats.Count; i++)
             if (material.HasProperty(before.floats[i])) material.SetFloat(before.floats[i], before.values[i]);
-        material.shaderKeywords = before.keywords.ToArray();
+        material.shaderKeywords = keywords;
         material.SetOverrideTag(EnabledDetailFeaturesTag, before.features ?? "");
         material.SetOverrideTag(AppliedVeinsTag, before.applied ?? "");
         material.SetOverrideTag(VeinsBeforeTag, "");
         // The exact keyword lists and texture slots as recorded (a missing texture included), through Unity's serialization.
         var fields = SerializedFields(material);
         var slots = TextureSlots(fields);
-        if (fields != null && slots != null && (before.textureSlots.Count > 0 || before.validKeywords != null))
+        if (fields != null && slots != null && before.textureSlots.Count > 0)
         {
             foreach (string recorded in before.textureSlots ?? new List<string>())
             {
@@ -190,19 +193,28 @@ public class MaterialService
                 if (current != null) current.Replace(slot);
             }
             var part = new Newtonsoft.Json.Linq.JObject { ["m_SavedProperties"] = fields["m_SavedProperties"] };
-            if (before.validKeywords != null) part["m_ValidKeywords"] = Newtonsoft.Json.Linq.JToken.Parse(before.validKeywords);
-            if (before.invalidKeywords != null) part["m_InvalidKeywords"] = Newtonsoft.Json.Linq.JToken.Parse(before.invalidKeywords);
             // The JSON names a texture that is no asset (made in memory) as nothing: every other texture is kept as it is now,
             // or the material's own normal map went missing and its shader switched the normal map off.
             var kept = material.GetTexturePropertyNames().Where(p => !before.textures.Contains(p)).Select(p => (p, material.GetTexture(p))).ToList();
             EditorJsonUtility.FromJsonOverwrite(new Newtonsoft.Json.Linq.JObject { ["Material"] = part }.ToString(Newtonsoft.Json.Formatting.None), material);
             foreach (var (property, texture) in kept)
                 if (material.GetTexture(property) != texture) material.SetTexture(property, texture);
-            material.shaderKeywords = before.keywords.ToArray();
+            material.shaderKeywords = keywords;
         }
         EditorUtility.SetDirty(material);
         if (EditorUtility.IsPersistent(material)) AssetDatabase.SaveAssetIfDirty(material);
         return true;
+    }
+
+    /// <summary>
+    /// The material's keywords with those custom veins switch (detail normal keywords, the shader's detail toggles' own)
+    /// as they were in <paramref name="recorded"/>, every other keyword as it is now.
+    /// </summary>
+    internal static string[] KeywordsBeforeVeins(Material material, IEnumerable<string> recorded)
+    {
+        var veins = new HashSet<string>(DetailNormalKeywordCandidates.Concat(DetailNormalToggleKeywords(material.shader)), StringComparer.Ordinal);
+        var before = (recorded ?? Enumerable.Empty<string>()).ToList();
+        return material.shaderKeywords.Where(k => !veins.Contains(k)).Concat(before.Where(veins.Contains)).Distinct(StringComparer.Ordinal).ToArray();
     }
 
     /// <summary>The materials of this service's edits that carry a veins record.</summary>
