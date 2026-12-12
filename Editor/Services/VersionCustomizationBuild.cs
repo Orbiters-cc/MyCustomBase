@@ -24,6 +24,9 @@ public static class VersionCustomizationBuild
         public Type Type;
         public string Name;
         public float Value;
+        // Where it was and the weight it had when the build began, for the lock to tell what became of it.
+        public string Path;
+        public float Captured;
     }
     private sealed class Plan
     {
@@ -78,15 +81,18 @@ public static class VersionCustomizationBuild
             {
                 var target = AvatarPaths.Renderer(avatar.transform, shape.mesh)?.transform;
                 if (target == null) continue;
+                var renderer = target.GetComponent<SkinnedMeshRenderer>();
+                int index = renderer != null && renderer.sharedMesh != null ? renderer.sharedMesh.GetBlendShapeIndex(shape.name) : -1;
                 plan.Properties.Add(new Property { Target = target, Type = typeof(SkinnedMeshRenderer), Name = "blendShape." + shape.name,
-                    Value = ModeService.ShapeValue(owner, modes, shape, target.GetComponent<SkinnedMeshRenderer>()) });
+                    Value = ModeService.ShapeValue(owner, modes, shape, renderer), Path = AnimationUtility.CalculateTransformPath(target, avatar.transform),
+                    Captured = index >= 0 ? renderer.GetBlendShapeWeight(index) : float.NaN });
             }
             foreach (string path in modes.LockedObjects)
             {
                 var target = AvatarPaths.Find(avatar.transform, path);
                 if (target == null) continue;
                 bool active = modes.Objects[path] ?? owner.modeOriginalObjects.FirstOrDefault(o => o.target == target.gameObject)?.active ?? target.gameObject.activeSelf;
-                plan.Properties.Add(new Property { Target = target, Type = typeof(GameObject), Name = "m_IsActive", Value = active ? 1 : 0 });
+                plan.Properties.Add(new Property { Target = target, Type = typeof(GameObject), Name = "m_IsActive", Value = active ? 1 : 0, Path = path });
             }
         }
         foreach (var twist in config.twistBones) plan.Twists.Add(TwistBoneService.Resolve(avatar.transform, twist));
@@ -183,18 +189,19 @@ public static class VersionCustomizationBuild
         var properties = new Dictionary<(string, Type, string), float>();
         foreach (var property in plan.Properties)
         {
-            if (property.Target == null || !property.Target.IsChildOf(avatar.transform))
-                throw new InvalidOperationException("A mode-controlled object was removed during the avatar build: " + property.Name);
-            string path = AnimationUtility.CalculateTransformPath(property.Target, avatar.transform);
-            properties.Add((path, property.Type, property.Name), property.Value);
-            if (property.Type == typeof(GameObject)) property.Target.gameObject.SetActive(property.Value > .5f);
-            else
+            // What another tool took away before the lock cannot be locked, and does not stop the build: it says what the
+            // avatar uploads with instead (Rexouium 1.7's scenes carry VRCFury's Blendshape Optimizer, which bakes every
+            // shape no animation moves yet, the modes' ones included, at -10000).
+            string gone = Unlockable(avatar, property, out int index);
+            if (gone != null)
             {
-                var renderer = property.Target.GetComponent<SkinnedMeshRenderer>();
-                int index = renderer.sharedMesh.GetBlendShapeIndex(property.Name.Substring("blendShape.".Length));
-                if (index < 0) throw new InvalidOperationException("A mode blendshape was removed by an optimizer: " + property.Name);
-                renderer.SetBlendShapeWeight(index, property.Value);
+                if (gone.Length > 0) Debug.LogWarning(gone, avatar);
+                continue;
             }
+            string path = AnimationUtility.CalculateTransformPath(property.Target, avatar.transform);
+            properties[(path, property.Type, property.Name)] = property.Value;
+            if (property.Type == typeof(GameObject)) property.Target.gameObject.SetActive(property.Value > .5f);
+            else property.Target.GetComponent<SkinnedMeshRenderer>().SetBlendShapeWeight(index, property.Value);
         }
         var controllers = BlendShapeLinkEngine.CollectBuiltControllers(avatar).ToArray();
         var overridden = new HashSet<(string, Type, string)>();
@@ -225,6 +232,33 @@ public static class VersionCustomizationBuild
             controller.AddLayer(new AnimatorControllerLayer { name = "MCB Modes", stateMachine = machine, defaultWeight = 1, blendingMode = AnimatorLayerBlendingMode.Override });
         }
         plan.Locked = true;
+    }
+
+    /// <summary>
+    /// Why <paramref name="property"/> cannot be locked on this build (a message saying what the avatar uploads with, or ""
+    /// when it changes nothing), or null when it can; <paramref name="index"/> is the blendshape's index then.
+    /// </summary>
+    private static string Unlockable(GameObject avatar, Property property, out int index)
+    {
+        index = -1;
+        string where = property.Path ?? property.Target?.name ?? "?";
+        if (property.Type == typeof(GameObject))
+            return property.Target == null || !property.Target.IsChildOf(avatar.transform)
+                ? "[MCB] The version's mode setting for object '" + where + "' was not applied: another build step removed that object before MCB " +
+                  "locks the modes. The avatar builds without it."
+                : null;
+        string shape = property.Name.Substring("blendShape.".Length);
+        var renderer = property.Target != null && property.Target.IsChildOf(avatar.transform) ? property.Target.GetComponent<SkinnedMeshRenderer>() : null;
+        if (renderer == null || renderer.sharedMesh == null)
+            return "[MCB] The version's mode value for blendshape '" + shape + "' was not applied: another build step removed or merged mesh '" + where +
+                   "' before MCB locks the modes. The avatar builds with the value that mesh had.";
+        index = renderer.sharedMesh.GetBlendShapeIndex(shape);
+        if (index >= 0) return null;
+        // Baked into the mesh at the weight it had: the mode's own value when the person last picked the modes in MCB.
+        if (!float.IsNaN(property.Captured) && Mathf.Abs(property.Captured - property.Value) < .5f) return "";
+        return "[MCB] Blendshape '" + shape + "' of '" + where + "' is built at " + (float.IsNaN(property.Captured) ? "its weight" : property.Captured.ToString("0.#")) +
+               " instead of the mode's " + property.Value.ToString("0.#") + ": a blendshape optimizer that runs before MCB (VRCFury's Blendshape Optimizer " +
+               "does) baked it into the mesh. Pick the modes again in MCB (it sets the avatar's weights), then build again.";
     }
 
     // The lock's state follows the controller's Write Defaults, as VRCFury set them for the avatar before this layer was
@@ -297,10 +331,44 @@ public static class VersionCustomizationBuild
 // the correctives (-9000) stay SDK callbacks: no phase sits between My Avatar's -9005 and ReFit's -8960.
 internal static class McbBuildSteps
 {
+    /// <summary>Whether a step that stops the build also says why in a window (the SDK's own only names the step). Tests turn it off.</summary>
+    internal static bool ShowFailures = !Application.isBatchMode;
+
+    /// <summary>
+    /// Runs one of MCB's build steps. One that fails stops the build (the avatar would upload half changed) and says what
+    /// failed and what to do, in the console, in Orbiters' issue reports and, building from the SDK panel, in a window.
+    /// </summary>
     internal static bool Run(Action<GameObject> step, GameObject avatar)
     {
         try { step(avatar); return true; }
-        catch (Exception ex) { Debug.LogException(ex); return false; }
+        catch (Exception ex)
+        {
+            Debug.LogException(ex);
+            string message = Failure(step.Method.Name, ex);
+            // To Orbiters' issue reports with its cause (Debug.LogException alone never reached them), and to the console
+            // (MCBLogger writes there only when its console output is on).
+            MCBLogger.LogError(message, avatar);
+            if (!MCBLogger.IsEnabled()) Debug.LogError(message, avatar);
+            if (ShowFailures) EditorUtility.DisplayDialog("MCB stopped the build", message.Substring("[MCB] ".Length), "OK");
+            return false;
+        }
+    }
+
+    /// <summary>The text of a failed step: what MCB was doing, why it failed, that nothing was uploaded, and what to do.</summary>
+    internal static string Failure(string what, Exception ex)
+    {
+        string doing, retry = "build again";
+        switch (what)
+        {
+            case nameof(VersionCustomizationBuild.Capture): doing = "reading the custom base's settings"; retry = "open MCB once (it checks the installed version), then build again"; break;
+            case nameof(VersionCustomizationBuild.Survey): doing = "reading the animations VRCFury built"; break;
+            case nameof(VersionCustomizationBuild.Lock): doing = "locking the version's modes (genre, body modifications)"; retry = "pick the modes again in MCB, then build again"; break;
+            case nameof(VersionCustomizationBuild.Apply): doing = "finishing the custom base (twist bones, unused blendshapes, physics)"; break;
+            default: doing = what; break;
+        }
+        string cause = ex.GetBaseException().Message;
+        return "[MCB] The build stopped while MCB was " + doing + ": " + (string.IsNullOrEmpty(cause) ? ex.GetType().Name : cause.TrimEnd('.')) +
+               ". Nothing was uploaded and the avatar in the scene is unchanged: " + retry + ". If it stops again, send this message on Orbiters' Discord.";
     }
 }
 

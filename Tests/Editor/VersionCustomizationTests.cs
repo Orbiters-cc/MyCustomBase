@@ -479,6 +479,77 @@ public class VersionCustomizationTests
         var baked = Own(new Mesh()); body.BakeMesh(baked);
         for (int i = 0; i < 3; i++) Assert.That(Vector3.Distance(baked.vertices[i], mesh.vertices[i]), Is.LessThan(.0001f), "Rest pose must not move.");
     }
+    // VRCFury's Blendshape Optimizer (in Rexouium 1.7's scenes) runs at -10000 and bakes every shape no animation moves yet,
+    // the modes' "ulti female" included, before MCB locks the modes at -8970: the lock threw, its SDK callback reported a
+    // failure and every build stopped with "Preprocess Callback Failed ... 'VersionCustomizationLockHook'".
+    private static void BakeAway(GameObject root, SkinnedMeshRenderer renderer, string shape)
+    {
+        var mesh = renderer.sharedMesh;
+        var keep = Enumerable.Range(0, mesh.blendShapeCount).Select(mesh.GetBlendShapeName).Where(n => n != shape).ToList();
+        Assert.That(BlendShapePruning.Prune(root, renderer, keep), Is.Not.Null);
+        Assert.That(renderer.sharedMesh.GetBlendShapeIndex(shape), Is.LessThan(0));
+    }
+
+    [Test] public void ALockedShapeAnOptimizerBakedAtTheModesValueLetsTheBuildGoOn()
+    {
+        var (root, owner, renderer, physics, _) = ModeAvatar("Mode baked test");
+        ModeService.Set(owner, "female", true); ModeService.Set(owner, "dogears", true);
+        var controller = Own(new AnimatorController()); controller.AddLayer("Base");
+        root.AddComponent<Animator>().runtimeAnimatorController = controller;
+        VersionCustomizationBuild.Capture(root);
+        BakeAway(root, renderer, "ulti female");
+        Own(renderer.sharedMesh);
+        physics.SetActive(false);
+
+        Assert.That(new VersionCustomizationLockHook().OnPreprocessAvatar(root), Is.True, "a shape baked at the mode's own value stops nothing");
+        LogAssert.NoUnexpectedReceived();
+        Assert.That(physics.activeSelf, Is.True, "the modes' other values are still locked");
+        var built = (AnimatorController)root.GetComponent<Animator>().runtimeAnimatorController;
+        var locked = (AnimationClip)built.layers.Single(l => l.name == "MCB Modes").stateMachine.defaultState.motion;
+        Assert.That(AnimationUtility.GetCurveBindings(locked).Select(b => b.propertyName), Has.None.EqualTo("blendShape.ulti female"));
+        Assert.That(AnimationUtility.GetCurveBindings(locked).Select(b => b.propertyName), Has.Some.EqualTo("blendShape.dynamic dog ears"));
+    }
+
+    [Test] public void ALockedShapeBakedAtAnotherValueSaysWhatTheAvatarGetsAndBuilds()
+    {
+        var (root, owner, renderer, _, _) = ModeAvatar("Mode baked other value test");
+        ModeService.Set(owner, "female", true);
+        renderer.SetBlendShapeWeight(0, 30);
+        VersionCustomizationBuild.Capture(root);
+        BakeAway(root, renderer, "ulti female");
+        Own(renderer.sharedMesh);
+        LogAssert.Expect(LogType.Warning, new System.Text.RegularExpressions.Regex("'ulti female' of 'Body' is built at 30 instead of the mode's 100.*Pick the modes again in MCB"));
+        Assert.That(new VersionCustomizationLockHook().OnPreprocessAvatar(root), Is.True);
+    }
+
+    [Test] public void ALockedMeshOrObjectAnotherStepRemovedIsReportedAndTheBuildGoesOn()
+    {
+        var (root, owner, renderer, physics, _) = ModeAvatar("Mode removed test");
+        ModeService.Set(owner, "female", true);
+        VersionCustomizationBuild.Capture(root);
+        Object.DestroyImmediate(renderer.gameObject);
+        Object.DestroyImmediate(physics);
+        LogAssert.Expect(LogType.Warning, new System.Text.RegularExpressions.Regex("blendshape 'ulti female' was not applied: another build step removed or merged mesh 'Body'"));
+        LogAssert.Expect(LogType.Warning, new System.Text.RegularExpressions.Regex("object 'Physics' was not applied: another build step removed that object"));
+        Assert.That(new VersionCustomizationLockHook().OnPreprocessAvatar(root), Is.True);
+    }
+
+    [Test] public void AStepThatStillFailsSaysWhatFailedWhyAndWhatToDo()
+    {
+        bool shown = McbBuildSteps.ShowFailures;
+        McbBuildSteps.ShowFailures = false;
+        try
+        {
+            var avatar = Own(new GameObject("Failing step test"));
+            LogAssert.Expect(LogType.Exception, new System.Text.RegularExpressions.Regex("controller is read-only"));
+            LogAssert.Expect(LogType.Error, new System.Text.RegularExpressions.Regex(
+                "The build stopped while MCB was locking the version's modes.*controller is read-only.*Nothing was uploaded.*pick the modes again in MCB"));
+            Assert.That(McbBuildSteps.Run(Lock, avatar), Is.False);
+        }
+        finally { McbBuildSteps.ShowFailures = shown; }
+    }
+    private static void Lock(GameObject avatar) => throw new InvalidOperationException("The controller is read-only.");
+
     private Mesh MakeMesh() => Own(new Mesh { vertices = new Vector3[3], triangles = new[] { 0, 1, 2 } });
     private static Transform Child(Transform parent, string name) { var t = new GameObject(name).transform; t.SetParent(parent, false); return t; }
     private static VersionCustomization Configuration(string earsClip = "0123456789abcdef0123456789abcdef") => new VersionCustomization { modes = new ModeConfiguration
