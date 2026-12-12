@@ -511,6 +511,25 @@ public partial class VersionActions
         return true;
     }
 
+    /// <summary>
+    /// Says, in MCB's window and in the issue reports, which blendshapes the avatar's face tracking and other animations moved
+    /// that the version's body does not have.
+    /// </summary>
+    private void WarnLostBlendshapes(Transform root, List<DrivenBlendShapes.Driven> driven, CustomBaseVersion version)
+    {
+        try
+        {
+            var lost = DrivenBlendShapes.Missing(root, driven);
+            string title = !string.IsNullOrEmpty(version?.title) ? version.title : version != null ? "version " + version.version : null;
+            foreach (string message in DrivenBlendShapes.Messages(lost, title))
+            {
+                MCBLogger.LogWarning("[MCB] " + message);
+                session.warningsModule?.AddWarning(message, MessageType.Warning, message.StartsWith("Face tracking") ? "Face tracking" : "Blendshapes");
+            }
+        }
+        catch (Exception ex) { MCBLogger.LogWarning("[MCB] The blendshapes the avatar's animations move could not be checked: " + ex.Message); }
+    }
+
     /// <summary>The armature's own bones after a switch: the base models' transforms and the base renderers' bones, by name.</summary>
     private static HashSet<string> BaseBoneNames(MyCustomBase target, Transform root)
     {
@@ -730,6 +749,13 @@ public partial class VersionActions
         var root = AvatarPaths.Root(session.customBaseTarget);
         bool preserveBlendshapeValues = session.customBaseTarget != null && session.customBaseTarget.preserveBlendshapeValuesOnVersionSwitch;
         var blendshapeSnapshot = preserveBlendshapeValues ? CaptureBlendshapeState(root) : null;
+        // What the avatar's face tracking and other animations move, to say which shapes the version's body lacks.
+        List<DrivenBlendShapes.Driven> driven = null;
+        if (!isReset)
+        {
+            try { driven = DrivenBlendShapes.Capture(root); }
+            catch (Exception ex) { MCBLogger.LogWarning("[MCB] The blendshapes the avatar's animations move could not be read: " + ex.Message); }
+        }
         var previousVersion = ResolvePersistedAppliedVersion();
         var versionForAssets = isReset ? (previousVersion ?? session.selectedVersionForAction) : version;
         bool previousUsesAdvancedMesh = NativeMeshPayloadService.VersionUsesAdvancedMesh(previousVersion);
@@ -1210,6 +1236,7 @@ public partial class VersionActions
                 }
             }
             profile.Mark("Applied blendshape defaults/preservation and slider state");
+            if (!isReset && driven != null) WarnLostBlendshapes(root, driven, version);
 
             if (isReset)
             {
