@@ -1,5 +1,23 @@
 # My Custom Base (MCB) by Enzo
 
+## 1.15.1 — 2026-12-12
+
+- **Your face tracking after installing a version.** When the version's body does not have the blendshapes your face
+  tracking moves (Ultirex V5 is made on Rexouium 1.6: a Rexouium 1.7 face tracking prefab moves shapes it does not
+  have), MCB says so right after the install, in its Warnings panel: how many, which ones, and what to do (set face
+  tracking up again for the new body, for example with My Avatar's Face tracking card, or go back to the original base).
+  Other animations of yours that move shapes the new body lacks are listed apart.
+- **Fixed: "Preprocess Callback Failed … VersionCustomizationLockHook" when building.** A blendshape optimizer that runs
+  before MCB (VRCFury's Blendshape Optimizer, included in Rexouium 1.7's scenes) baked a mode's blendshape into the
+  mesh, and the build stopped with no explanation. The build now goes on. You only get a message when the result
+  differs from the mode you picked, and it says what to do. An object or mesh another tool removed no longer stops
+  the build either.
+- **Fixed: "Spine hierarchy incorrect" after installing a version on an avatar with another skeleton.** Ultirex V5
+  carries its neck and shoulders on an upper chest bone that Rexouium 1.7's humanoid does not map, and VRChat refused
+  the avatar at Build & Test. MCB now maps that bone as the upper chest.
+- **When MCB has to stop a build, it says why.** A window names the step, the cause, that nothing was uploaded, and
+  what to do; the same text goes to Orbiters' error reports.
+
 ## 1.15.0 — 2026-12-10
 
 - **Base stats: what your custom base costs compared with the original.** When you build a version, MCB measures the
