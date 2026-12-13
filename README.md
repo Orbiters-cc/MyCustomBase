@@ -1,5 +1,20 @@
 # My Custom Base (MCB) by Enzo
 
+## 1.15.4 — 2026-12-13
+
+- **A version whose skeleton adds or moves bones installs again** when the outfit links to one of those bones: MCB
+  checks the rig against what the version brings.
+- **Builds no longer upload a wrong mode value.** The modes' blendshape weights are set again just before VRCFury's
+  Blendshape Optimizer, so a shape it bakes keeps the mode's value. If another tool bakes a mode's shape at a value MCB
+  cannot vouch for, or removes an object the modes turn on, the build stops and says which one and what to do.
+- Links on objects left out of uploads (EditorOnly) no longer block an install.
+- Custom veins: if a material cannot be unlocked, the switch stays on and nothing on the other materials changes; it is
+  saved as off only once the veins are gone.
+- A base model imported after MCB looked for it is found without restarting Unity.
+- If Unity stops while MCB measures a base, the temporary model copies are removed at the next start, and the step
+  that stopped Unity is not tried again.
+- An install stopped because the avatar lacks a bone is no longer sent as an error report.
+
 ## 1.15.3 — 2026-12-12
 
 - **Fixed: building a version of a very large custom base made Unity crash.** Measuring the base stats of a body with a
