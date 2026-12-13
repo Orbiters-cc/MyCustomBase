@@ -1391,4 +1391,90 @@ public class CustomBaseStatsTests
         CustomBaseStatsService.TryMeasureMeshBundles(new IReadOnlyList<Mesh>[] { new[] { other } }, out _, out _, showProgress: false);
         Assert.AreEqual(1, builds, "Other meshes must still be measured.");
     }
+
+    // A measurement Unity died in left the original model's readable copy (generated/originalBaseImports), the decoded
+    // FBX in the system's temp folder and its import (advancedMeshBuildTemp/externalFbxImports) behind: the next start only
+    // removed the stats folders. Each is listed before it is written, and only those are removed: the import folders are
+    // shared with installs.
+    [Test]
+    public void TheModelCopiesAndDecodedFbxOfAMeasurementUnityDiedInAreRemovedAtTheNextStart()
+    {
+        string generated = MCBUtils.CombineUnityPath(MCBUtils.ASSETS_BASE_FOLDER, "generated");
+        string copyFolder = MCBUtils.CombineUnityPath(generated, "originalBaseImports", Guid.NewGuid().ToString("N"));
+        string importFolder = MCBUtils.CombineUnityPath(generated, "advancedMeshBuildTemp", "externalFbxImports");
+        string import = MCBUtils.CombineUnityPath(importFolder, "Body_" + Guid.NewGuid().ToString("N") + ".fbx");
+        string installsImport = MCBUtils.CombineUnityPath(importFolder, "Install_" + Guid.NewGuid().ToString("N") + ".fbx");
+        string decoded = Path.Combine(Path.GetTempPath(), "mcb_stats_" + Guid.NewGuid().ToString("N") + ".fbx");
+        string importFolderExisted = Directory.Exists(Path.GetFullPath(importFolder)) ? "yes" : null;
+        try
+        {
+            var owned = new StatsTemporaryFiles(CustomBaseStatsService.MeasuringRecordFolderForTests);
+            owned.Folder(copyFolder);
+            Directory.CreateDirectory(Path.GetFullPath(copyFolder));
+            File.WriteAllText(Path.GetFullPath(copyFolder + "/Body.fbx"), "left by a crash");
+            owned.File(decoded);
+            File.WriteAllText(decoded, "left by a crash");
+            owned.Import(import);
+            Directory.CreateDirectory(Path.GetFullPath(importFolder));
+            File.WriteAllText(Path.GetFullPath(import), "left by a crash");
+            File.WriteAllText(Path.GetFullPath(import) + ".meta", "fileFormatVersion: 2");
+            File.WriteAllText(Path.GetFullPath(installsImport), "an install's import, in progress");
+            // Unity dies here: no Release.
+
+            CustomBaseStatsService.CleanUpInterruptedMeasurements();
+
+            Assert.IsFalse(Directory.Exists(Path.GetFullPath(copyFolder)), "the model copy");
+            Assert.IsFalse(File.Exists(decoded), "the decoded FBX in the system's temp folder");
+            Assert.IsFalse(File.Exists(Path.GetFullPath(import)), "its import");
+            Assert.IsFalse(File.Exists(Path.GetFullPath(import) + ".meta"));
+            Assert.IsTrue(File.Exists(Path.GetFullPath(installsImport)), "what an install imports there is not the measurement's");
+            Assert.AreEqual(0, StatsTemporaryFiles.Recover(CustomBaseStatsService.MeasuringRecordFolderForTests), "the list is gone with them");
+        }
+        finally
+        {
+            if (File.Exists(decoded)) File.Delete(decoded);
+            foreach (string path in new[] { import, installsImport })
+            {
+                if (File.Exists(Path.GetFullPath(path))) File.Delete(Path.GetFullPath(path));
+                if (File.Exists(Path.GetFullPath(path) + ".meta")) File.Delete(Path.GetFullPath(path) + ".meta");
+            }
+            string fullCopy = Path.GetFullPath(copyFolder);
+            if (Directory.Exists(fullCopy)) Directory.Delete(fullCopy, true);
+            if (File.Exists(fullCopy + ".meta")) File.Delete(fullCopy + ".meta");
+            if (importFolderExisted == null && Directory.Exists(Path.GetFullPath(importFolder)) && !Directory.EnumerateFileSystemEntries(Path.GetFullPath(importFolder)).Any())
+                Directory.Delete(Path.GetFullPath(importFolder));
+        }
+    }
+
+    // A measurement whose preparation (imports, generated meshes, their scans) stopped Unity was tried again at every
+    // build, and stopped it again: only the bundling was recorded. Now the preparation is too.
+    [Test]
+    public void APreparationThatStoppedUnityIsNotTriedAgainAndAnOrdinaryFailureIsNotHeldAgainstIt()
+    {
+        string bin = Path.Combine(Path.GetTempPath(), "mcb_stats_patch_" + Guid.NewGuid().ToString("N") + ".bin");
+        File.WriteAllText(bin, "patch");
+        try
+        {
+            var patches = new List<VersionActions.VersionModelPatch>
+            {
+                new VersionActions.VersionModelPatch { Patch = new ModelFileData { path = "Body.patch" }, BinPath = bin, TargetFbxPath = "Assets/NoSuch/Body.fbx" }
+            };
+            string fingerprint = CustomBaseStatsService.PreparationFingerprint(patches, "v1");
+            Assert.AreEqual(fingerprint, CustomBaseStatsService.PreparationFingerprint(patches, "v1"), "the same input, the same fingerprint");
+
+            // An ordinary failure while preparing (the original model is missing): nothing recorded against these meshes.
+            var failed = Assert.Catch(() => CustomBaseStatsService.MeasurePatches(patches, "v1", out _));
+            StringAssert.DoesNotContain("stopped Unity", failed.Message);
+            CustomBaseStatsService.RememberInterruptedMeasurement();
+            Assert.IsFalse(CustomBaseStatsService.StoppedUnityBefore(fingerprint));
+
+            // Unity died while preparing them (the record of the preparation is still there at the next start).
+            Directory.CreateDirectory(CustomBaseStatsService.MeasuringRecordFolderForTests);
+            File.WriteAllText(Path.Combine(CustomBaseStatsService.MeasuringRecordFolderForTests, "BaseStatsMeasuring.txt"), fingerprint);
+            CustomBaseStatsService.RememberInterruptedMeasurement();
+            var refused = Assert.Throws<InvalidOperationException>(() => CustomBaseStatsService.MeasurePatches(patches, "v1", out _));
+            StringAssert.Contains("preparing its meshes stopped Unity the last time", refused.Message);
+        }
+        finally { if (File.Exists(bin)) File.Delete(bin); }
+    }
 }

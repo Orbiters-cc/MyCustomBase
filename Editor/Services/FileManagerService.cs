@@ -1548,8 +1548,9 @@ public class FileManagerService
     /// <summary>
     /// The original model as first imported: its kept bytes and import settings when MCB kept them. <paramref name="adjustSettings"/>
     /// may rewrite those settings (the .meta text) for this load only; the creator's own settings never change.
+    /// <paramref name="owns"/> is told the temporary folder before anything is written in it.
     /// </summary>
-    public static GameObject LoadOriginalModel(string fbxUnityPath, out string temporaryFolder, Func<string, string> adjustSettings)
+    public static GameObject LoadOriginalModel(string fbxUnityPath, out string temporaryFolder, Func<string, string> adjustSettings, Action<string> owns = null)
     {
         temporaryFolder = null;
         string unityPath = MCBUtils.ToUnityPath(fbxUnityPath);
@@ -1566,6 +1567,7 @@ public class FileManagerService
 
         string folder = MCBUtils.CombineUnityPath(MCBUtils.ASSETS_BASE_FOLDER, "generated", "originalBaseImports", Guid.NewGuid().ToString("N"));
         string copy = MCBUtils.CombineUnityPath(folder, Path.GetFileName(unityPath));
+        owns?.Invoke(folder);
         Directory.CreateDirectory(Path.GetFullPath(folder));
         temporaryFolder = folder;
         WriteVerifiedCopy(originalBytes, Path.GetFullPath(copy), ContentHash.Proof(originalBytes, op), replaceExisting: false, op);

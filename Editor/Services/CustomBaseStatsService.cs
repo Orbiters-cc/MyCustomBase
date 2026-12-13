@@ -587,8 +587,8 @@ public static class CustomBaseStatsService
     /// copy of the original would otherwise move the default base's figures and the delta (measured on Novabeast: High
     /// compression -41% compressed size, Read/Write off -32% mesh memory). The creator's own settings are not changed.
     /// </summary>
-    internal static GameObject LoadOriginalModelForStats(string fbxUnityPath, out string temporaryFolder) =>
-        FileManagerService.LoadOriginalModel(fbxUnityPath, out temporaryFolder, ShippedMeasurementSettings);
+    internal static GameObject LoadOriginalModelForStats(string fbxUnityPath, out string temporaryFolder, Action<string> owns = null) =>
+        FileManagerService.LoadOriginalModel(fbxUnityPath, out temporaryFolder, ShippedMeasurementSettings, owns);
 
     /// <summary>Deletes a temporary import of <see cref="LoadOriginalModelForStats"/>, and its parent folder once empty.</summary>
     internal static void ReleaseOriginalModelForStats(string temporaryFolder)
@@ -622,9 +622,9 @@ public static class CustomBaseStatsService
         }
 
         var loadedOrigModels = new Dictionary<string, GameObject>(StringComparer.OrdinalIgnoreCase);
-        var origTempFolders = new List<string>();
-        var decodedTempFbxPaths = new List<string>();
-        var tempDiskFiles = new List<string>();
+        // Every file this measurement writes, listed on disk before it is written: removed at the end, and at the next editor
+        // start when Unity died meanwhile (the import helpers are shared, so only these exact paths).
+        var owned = new StatsTemporaryFiles(MeasuringRecordFolder);
         var tempGeneratedMeshes = new List<Mesh>();
 
         var originalMeshes = new List<Mesh>();
@@ -632,8 +632,18 @@ public static class CustomBaseStatsService
         var customAssumeReadable = new List<bool>();
         var claimedOriginalRenderers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
+        // What is prepared (imports, generated meshes, their scans) can take Unity down too: recorded like the bundling, so
+        // a measurement that stopped Unity there is not tried again.
+        string preparation = PreparationFingerprint(patches, sourceVersionKey);
+        if (StoppedUnityBefore(preparation))
+        {
+            throw new InvalidOperationException("Base figures could not be measured for this version: preparing its meshes stopped Unity the last " +
+                "time, so MCB does not try again. The version goes on without base figures.");
+        }
+
         try
         {
+            WriteMeasuringRecord(preparation);
             foreach (var patch in patches)
             {
                 if (patch?.Patch == null)
@@ -654,8 +664,7 @@ public static class CustomBaseStatsService
 
                 if (!loadedOrigModels.TryGetValue(origUnityPath, out var origModel))
                 {
-                    origModel = LoadOriginalModelForStats(origUnityPath, out string origTemp);
-                    if (!string.IsNullOrWhiteSpace(origTemp)) origTempFolders.Add(origTemp);
+                    origModel = LoadOriginalModelForStats(origUnityPath, out _, owned.Folder);
                     if (origModel == null)
                     {
                         throw new FileNotFoundException($"Original base model '{origUnityPath}' could not be loaded.");
@@ -716,11 +725,10 @@ public static class CustomBaseStatsService
                 {
                     byte[] decodedBytes = VersionFbxExport.Decode(patch);
                     string tempFbxFile = Path.Combine(Path.GetTempPath(), $"mcb_stats_{Guid.NewGuid():N}.fbx");
+                    owned.File(tempFbxFile);
                     File.WriteAllBytes(tempFbxFile, decodedBytes);
-                    tempDiskFiles.Add(tempFbxFile);
 
-                    var customModel = NativeMeshPayloadService.ImportExternalFbxForPayload(tempFbxFile, out string decodedTemp);
-                    if (!string.IsNullOrWhiteSpace(decodedTemp)) decodedTempFbxPaths.Add(decodedTemp);
+                    var customModel = NativeMeshPayloadService.ImportExternalFbxForPayload(tempFbxFile, out _, owned.Import);
                     if (customModel == null)
                     {
                         throw new InvalidDataException($"Decoded FBX for '{origUnityPath}' could not be imported.");
@@ -774,21 +782,25 @@ public static class CustomBaseStatsService
             {
                 if (tempGeneratedMeshes[i] != null) UnityEngine.Object.DestroyImmediate(tempGeneratedMeshes[i]);
             }
-            for (int i = 0; i < decodedTempFbxPaths.Count; i++)
-            {
-                try { NativeMeshPayloadService.DeleteTemporaryImportedFbx(decodedTempFbxPaths[i]); }
-                catch (Exception ex) { MCBLogger.LogWarning($"[MCB] Could not clean up temporary decoded FBX '{decodedTempFbxPaths[i]}': {ex.Message}"); }
-            }
-            for (int i = 0; i < origTempFolders.Count; i++)
-            {
-                ReleaseOriginalModelForStats(origTempFolders[i]);
-            }
-            for (int i = 0; i < tempDiskFiles.Count; i++)
-            {
-                try { if (File.Exists(tempDiskFiles[i])) File.Delete(tempDiskFiles[i]); }
-                catch (Exception ex) { MCBLogger.LogWarning($"[MCB] Could not delete temporary file '{tempDiskFiles[i]}': {ex.Message}"); }
-            }
+            owned.Release();
+            ClearMeasuringRecord();
         }
+    }
+
+    /// <summary>
+    /// What a measurement's preparation works from: the version, and each patch with its file's size and time. The same
+    /// input gives the same fingerprint at every try, before anything is imported.
+    /// </summary>
+    internal static string PreparationFingerprint(IReadOnlyList<VersionActions.VersionModelPatch> patches, string sourceVersionKey)
+    {
+        var parts = new List<string> { "prepare", sourceVersionKey ?? "" };
+        foreach (var patch in patches ?? Array.Empty<VersionActions.VersionModelPatch>())
+        {
+            string bin = patch?.BinPath;
+            var info = !string.IsNullOrWhiteSpace(bin) ? new FileInfo(Path.GetFullPath(bin)) : null;
+            parts.Add((patch?.Patch?.path ?? "") + ":" + (info != null && info.Exists ? info.Length + ":" + info.LastWriteTimeUtc.Ticks : "-"));
+        }
+        return string.Join("|", parts);
     }
 
     private static string VerifyOriginalFileForPatch(
@@ -1340,10 +1352,14 @@ public static class CustomBaseStatsService
         EditorApplication.delayCall += CleanUpInterruptedMeasurements;
     }
 
-    /// <summary>Removes what an interrupted measurement left: only the folders that measuring creates and deletes itself.</summary>
+    /// <summary>
+    /// Removes what an interrupted measurement left: the folders that measuring creates and deletes itself, and the model
+    /// copies and decoded FBX files it listed before writing them (<see cref="StatsTemporaryFiles"/>).
+    /// </summary>
     internal static void CleanUpInterruptedMeasurements()
     {
         RememberInterruptedMeasurement();
+        StatsTemporaryFiles.Recover(MeasuringRecordFolder);
         foreach (string name in new[] { "statsBundleTemp", "statsTemp" })
         {
             string folder = MCBUtils.CombineUnityPath(MCBUtils.ASSETS_BASE_FOLDER, "generated", name);
@@ -1821,6 +1837,88 @@ public static class CustomBaseStatsService
         double mib = Math.Round(bytes / (1024d * 1024d), 1);
         if (Math.Abs(mib) < 0.05) return "0.0 MiB";
         return (mib > 0 ? "+" : "") + mib.ToString("0.0", CultureInfo.InvariantCulture) + " MiB";
+    }
+}
+/// <summary>
+/// The files one base measurement writes outside its own temporary folders: copies of the original model
+/// (generated/originalBaseImports), decoded FBX files in the system's temp folder and their imports
+/// (advancedMeshBuildTemp/externalFbxImports). Each is listed in Library/MCB/BaseStatsFiles.txt before it is written, so
+/// that the measurement removes exactly those when it ends, and the next editor start removes them when Unity died
+/// meanwhile. The helpers that write them are shared with installs: nothing else in their folders is touched.
+/// </summary>
+internal sealed class StatsTemporaryFiles
+{
+    private const string FolderKind = "folder", ImportKind = "import", FileKind = "file";
+    private readonly string ledger;
+    private readonly List<(string kind, string path)> entries = new List<(string, string)>();
+
+    internal StatsTemporaryFiles(string recordFolder) { ledger = LedgerPath(recordFolder); }
+
+    private static string LedgerPath(string recordFolder) => Path.Combine(recordFolder, "BaseStatsFiles.txt");
+
+    /// <summary>A temporary import folder in the project (a model copy), before it is created.</summary>
+    internal void Folder(string unityPath) => Own(FolderKind, unityPath);
+    /// <summary>A temporary imported model in the project, before it is written.</summary>
+    internal void Import(string unityPath) => Own(ImportKind, unityPath);
+    /// <summary>A file outside the project (the system's temp folder), before it is written.</summary>
+    internal void File(string fullPath) => Own(FileKind, fullPath);
+
+    private void Own(string kind, string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return;
+        entries.Add((kind, path));
+        // Listed before the first byte is written: a crash right after leaves nothing unlisted.
+        Directory.CreateDirectory(Path.GetDirectoryName(ledger));
+        System.IO.File.AppendAllText(ledger, kind + "|" + path + "\n");
+    }
+
+    /// <summary>Removes every file listed by this measurement, then the list.</summary>
+    internal void Release()
+    {
+        foreach (var (kind, path) in entries.AsEnumerable().Reverse()) Remove(kind, path);
+        entries.Clear();
+        try { if (System.IO.File.Exists(ledger)) System.IO.File.Delete(ledger); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    /// <summary>At an editor start: removes what a measurement Unity died in had listed. Returns how many it removed.</summary>
+    internal static int Recover(string recordFolder)
+    {
+        string ledger = LedgerPath(recordFolder);
+        int removed = 0;
+        try
+        {
+            if (!System.IO.File.Exists(ledger)) return 0;
+            foreach (string line in System.IO.File.ReadAllLines(ledger).Reverse())
+            {
+                int bar = line.IndexOf('|');
+                if (bar <= 0) continue;
+                Remove(line.Substring(0, bar), line.Substring(bar + 1));
+                removed++;
+            }
+            System.IO.File.Delete(ledger);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        return removed;
+    }
+
+    private static void Remove(string kind, string path)
+    {
+        try
+        {
+            switch (kind)
+            {
+                case FolderKind: CustomBaseStatsService.ReleaseOriginalModelForStats(path); break;
+                case ImportKind: NativeMeshPayloadService.DeleteTemporaryImportedFbx(path); break;
+                case FileKind: if (System.IO.File.Exists(path)) System.IO.File.Delete(path); break;
+            }
+        }
+        catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+        {
+            MCBLogger.LogWarning($"[MCB] Could not remove the temporary file '{path}' of a base measurement: {ex.Message}");
+        }
     }
 }
 #endif

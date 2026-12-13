@@ -492,7 +492,8 @@ public static partial class NativeMeshPayloadService
 
     private static string LastPathSegment(string path) => string.IsNullOrEmpty(path) ? null : path.Substring(path.LastIndexOf('/') + 1);
 
-    public static GameObject ImportExternalFbxForPayload(string externalFbxPath, out string tempUnityPath)
+    /// <param name="owns">Told the temporary copy's path before it is written.</param>
+    public static GameObject ImportExternalFbxForPayload(string externalFbxPath, out string tempUnityPath, Action<string> owns = null)
     {
         tempUnityPath = null;
         if (string.IsNullOrWhiteSpace(externalFbxPath))
@@ -516,6 +517,7 @@ public static partial class NativeMeshPayloadService
         EnsureAssetFolder(tempFolder);
         string tempName = $"{SanitizeFileName(Path.GetFileNameWithoutExtension(sourcePath))}_{Guid.NewGuid():N}{extension}";
         tempUnityPath = MCBUtils.CombineUnityPath(tempFolder, tempName);
+        owns?.Invoke(tempUnityPath);
         File.Copy(sourcePath, Path.GetFullPath(tempUnityPath), true);
         // Its import settings are written before its first import: readable (turning Read/Write on afterwards imported a
         // body with hundreds of blendshapes a second time, about 30 s), without what MCB never reads from it.
