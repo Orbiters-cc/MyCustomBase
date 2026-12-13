@@ -283,6 +283,77 @@ public sealed class ProductionIssueRegressionTests
         CollectionAssert.IsEmpty(Logged(LogType.Error));
     }
 
+    [Test] public void AGroupWithAMaterialThatCannotBeUnlockedKeepsEveryMaterialLocked()
+    {
+        UnityEngine.TestTools.LogAssert.ignoreFailingMessages = true;
+        TestShader(PoiyomiLike, "poiyomi-like.shader");
+        var locked = TestShader(LockedPoiyomiLike, "poiyomi-like-locked.shader");
+        var gone = TestShader("Hidden/Locked/MCBIssueTests/Gone/4d5e6f", "gone-locked.shader");
+        var first = Own(new Material(locked) { name = "Body" });
+        first.SetOverrideTag("OriginalShader", PoiyomiLike);
+        var second = Own(new Material(gone) { name = "Hair" });
+        second.SetOverrideTag("OriginalShader", "Qzx Vanished/Wqkj Zzyxq 4d5e6f 9g8h7j");
+        var service = new MaterialService(Own(new GameObject("Avatar")).transform);
+
+        Assert.IsFalse(service.UnlockAll(new[] { first, second }));
+
+        Assert.AreSame(locked, first.shader, "The first material was unlocked although its group could not be.");
+        Assert.AreSame(gone, second.shader);
+
+        Assert.IsTrue(service.UnlockAll(new[] { first }));
+        Assert.AreEqual(PoiyomiLike, first.shader.name);
+    }
+
+    [Test] public void TheVeinsSwitchIsSavedOffOnlyWhenTheVeinsAreGone()
+    {
+        bool had = EditorPrefs.HasKey(CustomVeinsDrawer.CUSTOM_VEINS_PREF_KEY);
+        bool was = EditorPrefs.GetBool(CustomVeinsDrawer.CUSTOM_VEINS_PREF_KEY, true);
+        try
+        {
+            EditorPrefs.SetBool(CustomVeinsDrawer.CUSTOM_VEINS_PREF_KEY, true);
+            Assert.AreEqual(CustomVeinsDrawer.VeinsRemoval.Failed, CustomVeinsDrawer.TurnOff(() => CustomVeinsDrawer.VeinsRemoval.Failed));
+            Assert.IsTrue(EditorPrefs.GetBool(CustomVeinsDrawer.CUSTOM_VEINS_PREF_KEY, true), "A failed unlock saved the switch as off.");
+
+            CustomVeinsDrawer.TurnOff(() => CustomVeinsDrawer.VeinsRemoval.Removed);
+            Assert.IsFalse(EditorPrefs.GetBool(CustomVeinsDrawer.CUSTOM_VEINS_PREF_KEY, true));
+
+            EditorPrefs.SetBool(CustomVeinsDrawer.CUSTOM_VEINS_PREF_KEY, true);
+            CustomVeinsDrawer.TurnOff(() => CustomVeinsDrawer.VeinsRemoval.Absent);
+            Assert.IsFalse(EditorPrefs.GetBool(CustomVeinsDrawer.CUSTOM_VEINS_PREF_KEY, true), "No veins to remove is no failure.");
+        }
+        finally
+        {
+            if (had) EditorPrefs.SetBool(CustomVeinsDrawer.CUSTOM_VEINS_PREF_KEY, was);
+            else EditorPrefs.DeleteKey(CustomVeinsDrawer.CUSTOM_VEINS_PREF_KEY);
+        }
+    }
+
+    [Test] public void AModelImportedAfterItWasMissedIsFoundAndOneWithOtherBytesIsNot()
+    {
+        AvatarSceneMeshProvenanceService.ForgetMovedSources();
+        try
+        {
+            string path = Folder + "/McbMovedBase7f.obj";
+            File.WriteAllText(path, "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
+            string hash = ContentHash.Proof(path);
+            const string creatorsPath = "Assets/McbIssueTestsGone/McbMovedBase7f.obj";
+
+            Assert.IsNull(AvatarSceneMeshProvenanceService.MovedSource(creatorsPath, hash), "Not imported yet: nothing to find.");
+
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+            Assert.AreEqual(path, AvatarSceneMeshProvenanceService.MovedSource(creatorsPath, hash), "The miss was remembered after the buyer imported the model.");
+
+            File.WriteAllText(path, "v 0 0 0\nv 2 0 0\nv 0 2 0\nf 1 2 3\n");
+            File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddMinutes(1));
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+            Assert.IsNull(AvatarSceneMeshProvenanceService.MovedSource(creatorsPath, hash), "A model with other bytes was still taken for the source.");
+        }
+        finally
+        {
+            AvatarSceneMeshProvenanceService.ForgetMovedSources();
+        }
+    }
+
     // ---- 5. A version fetch started without a model ----
 
     [Test] public void NoModelPathFetchesNothingAndLogsNoError()

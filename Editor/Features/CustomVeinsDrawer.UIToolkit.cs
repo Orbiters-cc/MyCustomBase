@@ -109,7 +109,25 @@ public partial class CustomVeinsDrawer
         return success;
     }
 
-    private bool RemoveCustomVeins()
+    /// <summary>What switching the veins off did: only a removal that failed keeps the switch on.</summary>
+    internal enum VeinsRemoval { Absent, Removed, Failed }
+
+    /// <summary>
+    /// Switches the veins off and saves the switch as off only when they are gone or were never there: a material that
+    /// could not be unlocked keeps its veins, so the switch stays on and the next look says why.
+    /// </summary>
+    internal static VeinsRemoval TurnOff(System.Func<VeinsRemoval> remove)
+    {
+        var outcome = remove();
+        if (outcome != VeinsRemoval.Failed)
+        {
+            EditorPrefs.SetBool(CUSTOM_VEINS_PREF_KEY, false);
+        }
+
+        return outcome;
+    }
+
+    private VeinsRemoval RemoveCustomVeins()
     {
         MCBLogger.Log("[CustomVeinsDrawer] Removing custom veins");
 
@@ -120,7 +138,7 @@ public partial class CustomVeinsDrawer
         var withVeins = targetMaterials.Where(MaterialService.HasVersionVeins).ToList();
         if (withVeins.Count > 0 && !EnsureUnlocked(withVeins))
         {
-            return false;
+            return VeinsRemoval.Failed;
         }
 
         bool success = false;
@@ -135,7 +153,7 @@ public partial class CustomVeinsDrawer
         // Nothing removed is the usual outcome when no material carries MCB's veins (switched off twice, a version
         // without veins): not a failure.
         MCBLogger.Log(success ? "[CustomVeinsDrawer] Custom veins removed successfully" : "[CustomVeinsDrawer] No custom veins to remove");
-        return success;
+        return success ? VeinsRemoval.Removed : VeinsRemoval.Absent;
     }
 
     private bool EnsureUnlocked(IReadOnlyList<Material> materials)
@@ -145,34 +163,22 @@ public partial class CustomVeinsDrawer
             return false;
         }
 
-        foreach (var material in materials)
+        // All or none: a group where one material cannot be unlocked keeps every material as it was.
+        if (materialService.UnlockAll(materials))
         {
-            if (!EnsureUnlocked(material))
-            {
-                return false;
-            }
+            return true;
         }
 
-        return true;
+        ShowUnlockFailed();
+        return false;
     }
 
-    private bool EnsureUnlocked(Material material)
+    private static void ShowUnlockFailed()
     {
-        if (material == null || !materialService.IsMaterialLocked(material))
-        {
-            return true;
-        }
-
-        if (materialService.UnlockMaterial(material))
-        {
-            return true;
-        }
-
         EditorUtility.DisplayDialog(
             "Unlock Failed",
             "Could not unlock the material shader. Please unlock it manually from Poiyomi before trying again.",
             "Ok");
-        return false;
     }
 
     private bool EnsureMaterialService()
@@ -363,18 +369,14 @@ public partial class CustomVeinsDrawer
                 if (enable)
                 {
                     success = ApplyCustomVeins();
+                    if (success) EditorPrefs.SetBool(CUSTOM_VEINS_PREF_KEY, true);
                 }
                 else
                 {
-                    RemoveCustomVeins();
-                    success = true;
+                    success = TurnOff(RemoveCustomVeins) != VeinsRemoval.Failed;
                 }
 
-                if (success)
-                {
-                    EditorPrefs.SetBool(CUSTOM_VEINS_PREF_KEY, enable);
-                }
-                else
+                if (!success)
                 {
                     toggle.SetValueWithoutNotify(currentEnabled);
                 }
@@ -550,8 +552,7 @@ public partial class CustomVeinsDrawer
 
         actions.Add(AvatarOptionsModule.CreateOptionButton("Disable custom veins", () =>
         {
-            EditorPrefs.SetBool(CUSTOM_VEINS_PREF_KEY, false);
-            RemoveCustomVeins();
+            TurnOff(RemoveCustomVeins);
             AvatarOptionsModule.RefreshEditorUi(editor);
         }));
 

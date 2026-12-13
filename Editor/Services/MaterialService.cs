@@ -1116,29 +1116,9 @@ public class MaterialService
             return true;
         }
 
-        string originalShaderName = material.GetTag("OriginalShader", false, string.Empty);
-        if (string.IsNullOrEmpty(originalShaderName))
-        {
-            MCBLogger.LogError("[MaterialService] Original shader name not saved to material, could not unlock");
-            return false;
-        }
-
-        Shader originalShader = Shader.Find(originalShaderName);
-
+        Shader originalShader = UnlockedShaderOf(material);
         if (originalShader == null)
         {
-            MCBLogger.LogWarning($"[MaterialService] Original shader '{originalShaderName}' could not be found by exact match, trying fallback strategies...");
-            originalShader = FindShaderByBaseName(originalShaderName);
-
-            if (originalShader != null)
-            {
-                MCBLogger.Log($"[MaterialService] Found similar shader '{originalShader.name}' by base name matching");
-            }
-        }
-
-        if (originalShader == null)
-        {
-            MCBLogger.LogError($"[MaterialService] Could not find any matching shader for '{originalShaderName}'");
             return false;
         }
 
@@ -1161,6 +1141,57 @@ public class MaterialService
 
         MCBLogger.Log($"[MaterialService] Successfully unlocked material shader from '{lockedShader.name}' to '{originalShader.name}'");
         return true;
+    }
+
+    /// <summary>
+    /// Unlocks every locked material of a group, or none: each one's original shader is found before any changes, so a
+    /// material that cannot be unlocked never leaves the others of its group half done.
+    /// </summary>
+    public bool UnlockAll(IReadOnlyList<Material> materials)
+    {
+        if (materials == null)
+        {
+            return true;
+        }
+
+        var locked = materials.Where(material => material != null && IsMaterialLocked(material)).Distinct().ToList();
+        if (locked.Any(material => UnlockedShaderOf(material) == null))
+        {
+            return false;
+        }
+
+        return locked.All(UnlockMaterial);
+    }
+
+    /// <summary>The shader a locked material goes back to when unlocked, or null when it cannot be found.</summary>
+    public Shader UnlockedShaderOf(Material material)
+    {
+        string originalShaderName = material.GetTag("OriginalShader", false, string.Empty);
+        if (string.IsNullOrEmpty(originalShaderName))
+        {
+            MCBLogger.LogError("[MaterialService] Original shader name not saved to material, could not unlock");
+            return null;
+        }
+
+        Shader originalShader = Shader.Find(originalShaderName);
+
+        if (originalShader == null)
+        {
+            MCBLogger.LogWarning($"[MaterialService] Original shader '{originalShaderName}' could not be found by exact match, trying fallback strategies...");
+            originalShader = FindShaderByBaseName(originalShaderName);
+
+            if (originalShader != null)
+            {
+                MCBLogger.Log($"[MaterialService] Found similar shader '{originalShader.name}' by base name matching");
+            }
+        }
+
+        if (originalShader == null)
+        {
+            MCBLogger.LogError($"[MaterialService] Could not find any matching shader for '{originalShaderName}'");
+        }
+
+        return originalShader;
     }
 
     private void ApplyLightingModeKeywords(Material material, int activeIndex)
