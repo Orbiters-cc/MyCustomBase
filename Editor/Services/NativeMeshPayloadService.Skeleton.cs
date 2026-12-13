@@ -69,6 +69,14 @@ public static partial class NativeMeshPayloadService
         }
     }
 
+    /// <summary>
+    /// The bone paths (from the avatar's root, the version's names) that <paramref name="payload"/> puts on the avatar when it
+    /// goes on: the bones it weights and their parents, whether the avatar has them already, gets them added or moved there.
+    /// </summary>
+    internal static HashSet<string> BonePathsOf(NativeMeshPayloadAsset payload) =>
+        payload == null ? new HashSet<string>(StringComparer.Ordinal)
+            : new HashSet<string>(CollectPayloadBonePaths(payload.renderers).Select(p => p.Trim('/')), StringComparer.Ordinal);
+
     public static void RestoreOriginalBoneParents(MyCustomBase owner)
     {
         Undo.RecordObject(owner, "Restore original skeleton hierarchy");

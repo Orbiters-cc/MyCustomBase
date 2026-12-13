@@ -216,6 +216,87 @@ public sealed class ProductionIssueFixTests
         StringAssert.Contains("'Armature/Hips/Spine/ChestUp'", problems[0]);
     }
 
+    // A version whose own skeleton adds a weighted bone (or moves a joint) and whose logic follows it: before the install the
+    // avatar has not got it, the version brings it. Only a bone nothing brings stops the install.
+    [Test] public void ABoneTheVersionBringsIsNoProblemBeforeItsInstall()
+    {
+        var avatar = Avatar(humanoid: false, chest: true);
+        var added = Logic(avatar.transform, MCBLogicPrefabService.LogicRootName, humanoidLink: false, path: "Armature/Hips/Spine/Chest/ChestJiggle");
+        var payload = Own(ScriptableObject.CreateInstance<NativeMeshPayloadAsset>());
+        payload.renderers.Add(new NativeMeshPayloadRenderer
+        {
+            avatarPath = "Body", rootBonePath = "Armature/Hips",
+            bonePaths = new List<string> { "Armature/Hips/Spine/Chest/ChestJiggle", "Armature/Hips/Spine/Tail" }
+        });
+        var brought = NativeMeshPayloadService.BonePathsOf(payload);
+        CollectionAssert.IsSubsetOf(new[] { "Armature/Hips/Spine/Chest/ChestJiggle", "Armature/Hips/Spine/Tail", "Armature/Hips/Spine", "Armature" }, brought,
+            "the bones it weights and every parent");
+
+        CollectionAssert.IsNotEmpty(McbAvatarChecks.RigProblems(avatar.transform, added), "without the version, the bone is missing");
+        CollectionAssert.IsEmpty(McbAvatarChecks.RigProblems(avatar.transform, added, brought), "an added bone");
+
+        // A joint the version moves: "Tail" under the Hips on the avatar, under the Spine once the version is on.
+        new GameObject("Tail").transform.SetParent(avatar.transform.Find("Armature/Hips"), false);
+        var moved = Logic(avatar.transform, MCBLogicPrefabService.LogicRootName, humanoidLink: false, path: "Armature/Hips/Spine/Tail");
+        CollectionAssert.IsEmpty(McbAvatarChecks.RigProblems(avatar.transform, moved, brought), "a moved joint");
+
+        var absent = Logic(avatar.transform, MCBLogicPrefabService.LogicRootName, humanoidLink: false, path: "Armature/Hips/Spine/Wing");
+        var problems = McbAvatarChecks.RigProblems(avatar.transform, absent, brought);
+        Assert.AreEqual(1, problems.Count, "a bone neither the avatar nor the version has");
+        StringAssert.Contains("'Armature/Hips/Spine/Wing'", problems[0]);
+    }
+
+    // An optional part of the logic left out of builds (tagged EditorOnly under an ordinary logic) never stops anything; a
+    // genuine problem beside it still does.
+    [Test] public void ALinkLeftOutOfBuildsInsideTheLogicIsNotChecked()
+    {
+        var avatar = Avatar(humanoid: false, chest: true);
+        var logic = Logic(avatar.transform, MCBLogicPrefabService.LogicRootName, humanoidLink: false, path: "Armature/Hips/Spine/Chest");
+        var targets = logic.Find(MCBLogicPrefabService.TargetBonesName);
+        var optional = new GameObject("optional proxy"); optional.transform.SetParent(targets, false);
+        optional.tag = "EditorOnly";
+        var inner = new GameObject("ear"); inner.transform.SetParent(optional.transform, false);
+        VRCFuryService.Instance.AddArmatureLink(inner, "Armature/Hips/Spine/Chest/Neck/Head/EarLeft");
+
+        CollectionAssert.IsEmpty(McbAvatarChecks.RigProblems(avatar.transform, logic), "the left-out link is never applied");
+        Assert.DoesNotThrow(() => McbAvatarChecks.CheckRig(avatar));
+
+        var genuine = new GameObject("tail"); genuine.transform.SetParent(targets, false);
+        VRCFuryService.Instance.AddArmatureLink(genuine, "Armature/Hips/Tail");
+        var problems = McbAvatarChecks.RigProblems(avatar.transform, logic);
+        Assert.AreEqual(1, problems.Count);
+        StringAssert.Contains("'Armature/Hips/Tail'", problems[0]);
+        StringAssert.DoesNotContain("EarLeft", problems[0]);
+        Assert.Throws<AvatarProblemException>(() => McbAvatarChecks.CheckRig(avatar));
+    }
+
+    // An install stopped before anything changed for a bone the avatar lacks: shown to the person, never an error report
+    // carrying their bone names (the outer install handler logged it as an unexpected error).
+    [Test] public void AnInstallStoppedForTheRigIsNoErrorReport()
+    {
+        var logged = new List<LogType>();
+        void Logged(string message, string stack, LogType type) => logged.Add(type);
+        MCBLogger.IssueLogged += Logged;
+        int level = MCBLogger.IssueMinLevel;
+        MCBLogger.IssueMinLevel = 1;
+        try
+        {
+            VersionActions.LogApplyOrResetFailure("Apply", "1.0.0", false, new AvatarProblemException("This version's logic follows 'Armature/Hips/Wing', which is not on your avatar."));
+            CollectionAssert.DoesNotContain(logged, LogType.Error, "a rig to fix is not MCB's error");
+            CollectionAssert.DoesNotContain(logged, LogType.Exception);
+            logged.Clear();
+            LogAssert.ignoreFailingMessages = true;
+            VersionActions.LogApplyOrResetFailure("Apply", "1.0.0", false, new InvalidOperationException("broken"));
+            CollectionAssert.Contains(logged, LogType.Error, "MCB's own failure stays a report");
+        }
+        finally
+        {
+            LogAssert.ignoreFailingMessages = false;
+            MCBLogger.IssueLogged -= Logged;
+            MCBLogger.IssueMinLevel = level;
+        }
+    }
+
     // ---- 8. UltiPaw's objects next to MCB's ("ultipaw sliders" + "mcb sliders": VRCFury refuses the upload) ----
 
     private static GameObject Child(GameObject parent, string name)

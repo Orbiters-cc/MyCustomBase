@@ -46,7 +46,10 @@ internal static class McbAvatarChecks
         public string path;
     }
 
-    /// <summary>The Armature Links (VRCFury) under <paramref name="logicRoot"/>, each with the places it tries in order.</summary>
+    /// <summary>
+    /// The Armature Links (VRCFury) under <paramref name="logicRoot"/>, each with the places it tries in order. A link on an
+    /// object left out of builds (it, a parent or the logic itself tagged EditorOnly) is never applied and is not listed.
+    /// </summary>
     internal static List<List<LinkTarget>> ArmatureLinks(Transform logicRoot)
     {
         var result = new List<List<LinkTarget>>();
@@ -54,6 +57,7 @@ internal static class McbAvatarChecks
         foreach (var component in logicRoot.GetComponentsInChildren<Component>(true))
         {
             if (component == null || component.GetType().FullName != "VF.Model.VRCFury") continue;
+            if (LeftOutUpTo(component.transform, logicRoot)) continue;
             var content = component.GetType().GetField("content")?.GetValue(component);
             if (content == null || content.GetType().Name != "ArmatureLink") continue;
             var type = content.GetType();
@@ -116,9 +120,11 @@ internal static class McbAvatarChecks
 
     /// <summary>
     /// What the avatar lacks for the Armature Links of <paramref name="logicRoot"/> (a version's logic, its prefab or the
-    /// object on the avatar), in plain words with what to do; empty when every link finds its place.
+    /// object on the avatar), in plain words with what to do; empty when every link finds its place. Before an install,
+    /// <paramref name="versionBones"/> are the paths the version's own skeleton puts on the avatar (bones it adds, joints
+    /// it moves): a link to one of them finds its place once the version is on, so it is no problem.
     /// </summary>
-    internal static List<string> RigProblems(Transform avatarRoot, Transform logicRoot)
+    internal static List<string> RigProblems(Transform avatarRoot, Transform logicRoot, ICollection<string> versionBones = null)
     {
         var problems = new List<string>();
         if (avatarRoot == null || logicRoot == null) return problems;
@@ -130,7 +136,8 @@ internal static class McbAvatarChecks
             try { return animator.GetBoneTransform(bone); } catch (Exception) { return null; }
         }
         bool Found(LinkTarget target) => target.byObject
-            || (target.humanoid ? Bone(target.bone) != null : string.IsNullOrWhiteSpace(target.path) || avatarRoot.Find(target.path.Trim('/')) != null);
+            || (target.humanoid ? Bone(target.bone) != null : string.IsNullOrWhiteSpace(target.path) || avatarRoot.Find(target.path.Trim('/')) != null
+                || (versionBones != null && versionBones.Contains(target.path.Trim('/'))));
 
         var unmappedBones = new List<HumanBodyBones>();
         var missingPaths = new List<string>();
@@ -177,6 +184,17 @@ internal static class McbAvatarChecks
         var problems = LogicObjects(avatar.transform).Where(logic => !InsideEditorOnly(logic, avatar.transform))
             .SelectMany(logic => RigProblems(avatar.transform, logic)).Distinct().ToList();
         if (problems.Count > 0) throw new AvatarProblemException(string.Join(" ", problems));
+    }
+
+    // Tagged EditorOnly, or a parent up to and including <paramref name="logicRoot"/>.
+    private static bool LeftOutUpTo(Transform t, Transform logicRoot)
+    {
+        for (; t != null; t = t.parent)
+        {
+            if (t.CompareTag("EditorOnly")) return true;
+            if (t == logicRoot) break;
+        }
+        return false;
     }
 
     private static bool InsideEditorOnly(Transform t, Transform root)

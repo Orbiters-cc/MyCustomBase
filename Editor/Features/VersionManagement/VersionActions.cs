@@ -230,7 +230,7 @@ public partial class VersionActions
         string operation = isReset ? "Reset" : "Apply";
         string versionLabel = version != null ? version.version : "null";
         string message = LeftUnchanged($"{operation} failed: {ex.GetBaseException().Message}");
-        MCBLogger.LogError($"[VersionActions] {operation} failed unexpectedly. version={versionLabel} reset={isReset}: {ex}");
+        LogApplyOrResetFailure(operation, versionLabel, isReset, ex);
         RollbackActiveTransition();
         session.warningsModule?.AddWarning(message, MessageType.Error, $"{operation} failed");
         session.isDownloading = false;
@@ -238,6 +238,22 @@ public partial class VersionActions
         FinishApplyProgress(false);
         session.RequestRefresh(McbViewParts.All);
         session.Repaint();
+    }
+
+    /// <summary>
+    /// Logs why an install or reset stopped. A rig the person changes (<see cref="AvatarProblemException"/>: a bone the
+    /// version's logic follows is missing) is theirs to fix and is shown to them: an Info line and a fixed-words event, never
+    /// an error report with their avatar's bone names. Anything else is MCB's error, with its exception.
+    /// </summary>
+    internal static void LogApplyOrResetFailure(string operation, string versionLabel, bool isReset, Exception ex)
+    {
+        if (ex?.GetBaseException() is AvatarProblemException)
+        {
+            MCBLogger.Log($"[MCB] {operation} stopped for the avatar to change: {ex.GetBaseException().Message}");
+            EditorIssueReporter.Reporter.Event(operation + " stopped for the avatar to change");
+            return;
+        }
+        MCBLogger.LogError($"[VersionActions] {operation} failed unexpectedly. version={versionLabel} reset={isReset}: {ex}");
     }
 
     private IEnumerator PrepareVersionSwitchCoroutine(CustomBaseVersion version, bool isReset)
@@ -251,10 +267,9 @@ public partial class VersionActions
             MCBVersionDelivery.ApplyLocalDelivery(version);
             var logic = fileManagerService.PrepareLogicPrefabCoroutine(MCBUtils.GetLogicPackagePath(version));
             while (logic.MoveNext()) yield return logic.Current;
-            // Before anything changes: a rig the version's logic cannot follow would install fine and stop every build.
-            var logicPrefab = FileManagerService.PreparedLogicPrefab(MCBUtils.GetLogicPackagePath(version));
-            var rig = logicPrefab != null ? McbAvatarChecks.RigProblems(AvatarPaths.Root(session.customBaseTarget), logicPrefab.transform) : new List<string>();
-            if (rig.Count > 0) throw new AvatarProblemException(string.Join(" ", rig));
+            // The bones the version's own skeleton puts on the avatar (weighted bones it adds, joints it moves): there after
+            // the switch, so the logic may follow them although the avatar has not got them yet.
+            var versionBones = new HashSet<string>(StringComparer.Ordinal);
             foreach (var patch in version.versionFiles ?? Array.Empty<ModelFileData>())
             {
                 if (patch == null || !string.Equals(patch.role, "PATCH", StringComparison.OrdinalIgnoreCase) ||
@@ -264,9 +279,13 @@ public partial class VersionActions
                 var prepare = NativeMeshPayloadService.MaterializeEncryptedPayloadAssetCoroutine(
                     version, patch, ResolveVersionPatchPath(version, patch), originalPath, fileManagerService,
                     (progress, label) => { if (generation == applyProgressGeneration) ReportApplyProgress(Mathf.Lerp(0.05f, 0.30f, progress), label); },
-                    _ => { }, GetAdvancedMeshPreparationPreload(version, patch));
+                    payload => versionBones.UnionWith(NativeMeshPayloadService.BonePathsOf(payload)), GetAdvancedMeshPreparationPreload(version, patch));
                 while (prepare.MoveNext()) yield return prepare.Current;
             }
+            // Before anything changes: a rig the version's logic cannot follow would install fine and stop every build.
+            var logicPrefab = FileManagerService.PreparedLogicPrefab(MCBUtils.GetLogicPackagePath(version));
+            var rig = logicPrefab != null ? McbAvatarChecks.RigProblems(AvatarPaths.Root(session.customBaseTarget), logicPrefab.transform, versionBones) : new List<string>();
+            if (rig.Count > 0) throw new AvatarProblemException(string.Join(" ", rig));
         }
         while (EditorApplication.isCompiling || EditorApplication.isUpdating) yield return null;
         if (requestedTarget == null || session.customBaseTarget != requestedTarget || session.authToken != requestedToken)
