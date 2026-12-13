@@ -83,9 +83,13 @@ public static class VersionCustomizationBuild
                 if (target == null) continue;
                 var renderer = target.GetComponent<SkinnedMeshRenderer>();
                 int index = renderer != null && renderer.sharedMesh != null ? renderer.sharedMesh.GetBlendShapeIndex(shape.name) : -1;
-                plan.Properties.Add(new Property { Target = target, Type = typeof(SkinnedMeshRenderer), Name = "blendShape." + shape.name,
+                var property = new Property { Target = target, Type = typeof(SkinnedMeshRenderer), Name = "blendShape." + shape.name,
                     Value = ModeService.ShapeValue(owner, modes, shape, renderer), Path = AnimationUtility.CalculateTransformPath(target, avatar.transform),
-                    Captured = index >= 0 ? renderer.GetBlendShapeWeight(index) : float.NaN });
+                    Captured = float.NaN };
+                plan.Properties.Add(property);
+                // The build copy takes the mode's weight now, before any blendshape optimizer bakes shapes nothing animates
+                // (VRCFury's, at -10000): whatever bakes it bakes the mode's value, not the scene's.
+                Settle(renderer, index, property);
             }
             foreach (string path in modes.LockedObjects)
             {
@@ -107,6 +111,32 @@ public static class VersionCustomizationBuild
             // The version reparented these bones; the avatar's own animations still use their former paths.
             build.Moved(moved);
         }
+    }
+
+    /// <summary>
+    /// Gives the build copy the modes' blendshape weights again right before VRCFury builds it (its Blendshape Optimizer
+    /// bakes every shape no animation moves yet): a step since <see cref="Capture"/> may have changed them.
+    /// </summary>
+    public static void Settle(GameObject avatar)
+    {
+        var plan = PlanOf(avatar);
+        if (plan == null || plan.Locked) return;
+        foreach (var property in plan.Properties.Where(p => p.Type == typeof(SkinnedMeshRenderer)))
+        {
+            var renderer = property.Target != null && property.Target.IsChildOf(avatar.transform) ? property.Target.GetComponent<SkinnedMeshRenderer>() : null;
+            int index = renderer != null && renderer.sharedMesh != null ? renderer.sharedMesh.GetBlendShapeIndex(property.Name.Substring("blendShape.".Length)) : -1;
+            // Baked since Capture by a step before this one: at a weight nobody can tell now, so the lock stops the build.
+            if (renderer != null && renderer.sharedMesh != null && index < 0) property.Captured = float.NaN;
+            Settle(renderer, index, property);
+        }
+    }
+
+    // Sets the mode's weight on the build copy's shape and records it: what an optimizer bakes from here on.
+    private static void Settle(SkinnedMeshRenderer renderer, int index, Property property)
+    {
+        if (renderer == null || index < 0) return;
+        renderer.SetBlendShapeWeight(index, property.Value);
+        property.Captured = renderer.GetBlendShapeWeight(index);
     }
 
     /// <summary>Bones the applied version moved to another parent, with the path they had on the original avatar.</summary>
@@ -187,12 +217,16 @@ public static class VersionCustomizationBuild
         var plan = PlanOf(avatar);
         if (plan == null || plan.Locked) return;
         var properties = new Dictionary<(string, Type, string), float>();
+        // What would upload otherwise than the modes say (a shape baked at another weight, an object the mode turns on that
+        // another step removed): the build stops before anything is locked, saying what and what to do.
+        var wrong = plan.Properties.Select(p => Unlockable(avatar, p, out _, out bool stops) is string message && stops ? message : null).Where(m => m != null).ToList();
+        if (wrong.Count > 0) throw new AvatarProblemException(string.Join(" ", wrong));
         foreach (var property in plan.Properties)
         {
-            // What another tool took away before the lock cannot be locked, and does not stop the build: it says what the
-            // avatar uploads with instead (Rexouium 1.7's scenes carry VRCFury's Blendshape Optimizer, which bakes every
-            // shape no animation moves yet, the modes' ones included, at -10000).
-            string gone = Unlockable(avatar, property, out int index);
+            // What another tool took away before the lock cannot be locked: Rexouium 1.7's scenes carry VRCFury's Blendshape
+            // Optimizer, which bakes every shape no animation moves yet at -10000, the modes' ones at the weight Capture and
+            // Settle gave them (nothing to say); a mesh another step merged keeps the weight it had then (said).
+            string gone = Unlockable(avatar, property, out int index, out _);
             if (gone != null)
             {
                 if (gone.Length > 0) Debug.LogWarning(gone, avatar);
@@ -237,28 +271,36 @@ public static class VersionCustomizationBuild
     /// <summary>
     /// Why <paramref name="property"/> cannot be locked on this build (a message saying what the avatar uploads with, or ""
     /// when it changes nothing), or null when it can; <paramref name="index"/> is the blendshape's index then.
+    /// <paramref name="stops"/>: the avatar would upload otherwise than the mode says, so the build must stop.
     /// </summary>
-    private static string Unlockable(GameObject avatar, Property property, out int index)
+    private static string Unlockable(GameObject avatar, Property property, out int index, out bool stops)
     {
         index = -1;
+        stops = false;
         string where = property.Path ?? property.Target?.name ?? "?";
         if (property.Type == typeof(GameObject))
-            return property.Target == null || !property.Target.IsChildOf(avatar.transform)
-                ? "[MCB] The version's mode setting for object '" + where + "' was not applied: another build step removed that object before MCB " +
-                  "locks the modes. The avatar builds without it."
-                : null;
+        {
+            if (property.Target != null && property.Target.IsChildOf(avatar.transform)) return null;
+            // Off is what the mode wants: gone is the same.
+            if (property.Value <= .5f) return "";
+            stops = true;
+            return "Another build step removed object '" + where + "', which the enabled modes turn on, before MCB locks the modes: the avatar would " +
+                   "upload without it. Remove or change the tool that deletes that object, or pick other modes in MCB.";
+        }
         string shape = property.Name.Substring("blendShape.".Length);
         var renderer = property.Target != null && property.Target.IsChildOf(avatar.transform) ? property.Target.GetComponent<SkinnedMeshRenderer>() : null;
         if (renderer == null || renderer.sharedMesh == null)
             return "[MCB] The version's mode value for blendshape '" + shape + "' was not applied: another build step removed or merged mesh '" + where +
-                   "' before MCB locks the modes. The avatar builds with the value that mesh had.";
+                   "' before MCB locks the modes. It had the mode's weight then, but nothing keeps the avatar's animations from changing it.";
         index = renderer.sharedMesh.GetBlendShapeIndex(shape);
         if (index >= 0) return null;
-        // Baked into the mesh at the weight it had: the mode's own value when the person last picked the modes in MCB.
+        // Baked into the mesh at the weight Capture and Settle gave the build copy: the mode's own value.
         if (!float.IsNaN(property.Captured) && Mathf.Abs(property.Captured - property.Value) < .5f) return "";
-        return "[MCB] Blendshape '" + shape + "' of '" + where + "' is built at " + (float.IsNaN(property.Captured) ? "its weight" : property.Captured.ToString("0.#")) +
-               " instead of the mode's " + property.Value.ToString("0.#") + ": a blendshape optimizer that runs before MCB (VRCFury's Blendshape Optimizer " +
-               "does) baked it into the mesh. Pick the modes again in MCB (it sets the avatar's weights), then build again.";
+        stops = true;
+        return "Blendshape '" + shape + "' of '" + where + "' was baked into the mesh " + (float.IsNaN(property.Captured) ? "at a weight MCB did not set"
+                   : "at " + property.Captured.ToString("0.#")) + " instead of the mode's " + property.Value.ToString("0.#") + " by a tool that runs before MCB's modes " +
+               "(a blendshape optimizer): the avatar would upload with the wrong shape. Turn that tool's optimizing of '" + shape + "' off (or let it run after " +
+               "VRCFury), then build again.";
     }
 
     // The lock's state follows the controller's Write Defaults, as VRCFury set them for the avatar before this layer was
@@ -371,6 +413,7 @@ internal static class McbBuildSteps
         switch (what)
         {
             case nameof(VersionCustomizationBuild.Capture): doing = "reading the custom base's settings"; retry = "open MCB once (it checks the installed version), then build again"; break;
+            case nameof(VersionCustomizationBuild.Settle): doing = "giving the build the modes' blendshape weights"; break;
             case nameof(VersionCustomizationBuild.Survey): doing = "reading the animations VRCFury built"; break;
             case nameof(VersionCustomizationBuild.Lock): doing = "locking the version's modes (genre, body modifications)"; retry = "pick the modes again in MCB, then build again"; break;
             case nameof(VersionCustomizationBuild.Apply): doing = "finishing the custom base (twist bones, unused blendshapes, physics)"; break;
@@ -393,6 +436,14 @@ internal sealed class VersionCustomizationCaptureHook : BuildStep
     public override BuildPhase Phase => BuildPhase.BeforeRefitKeptFits;
     public override string Owner => "MCB";
     public override bool Run(BuildContext context) => McbBuildSteps.Run(VersionCustomizationBuild.Capture, context.Avatar);
+}
+
+// Last before VRCFury (-10000), whose Blendshape Optimizer bakes the shapes no animation moves: the modes' weights again.
+internal sealed class VersionCustomizationSettleHook : BuildStep
+{
+    public override BuildPhase Phase => BuildPhase.LastBeforeVrcFury;
+    public override string Owner => "MCB";
+    public override bool Run(BuildContext context) => McbBuildSteps.Run(VersionCustomizationBuild.Settle, context.Avatar);
 }
 
 // After VRCFury (-10000) built the avatar's animations and the Toolkit read them (the phase before this one), before face

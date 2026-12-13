@@ -510,28 +510,81 @@ public class VersionCustomizationTests
         Assert.That(AnimationUtility.GetCurveBindings(locked).Select(b => b.propertyName), Has.Some.EqualTo("blendShape.dynamic dog ears"));
     }
 
-    [Test] public void ALockedShapeBakedAtAnotherValueSaysWhatTheAvatarGetsAndBuilds()
+    // The scene's weight is not the mode's (30, picked by hand after the modes): the build copy takes the mode's 100 before
+    // an optimizer bakes the shape, so the mesh uploads at 100. It was baked at 30 with a Console warning.
+    [Test] public void ALockedShapeIsBakedAtTheModesValueWhateverTheScenesWeight()
     {
         var (root, owner, renderer, _, _) = ModeAvatar("Mode baked other value test");
         ModeService.Set(owner, "female", true);
+        var mesh = MakeMesh();
+        var up = new[] { Vector3.up, Vector3.up, Vector3.up };
+        mesh.AddBlendShapeFrame("ulti female", 100, up, new Vector3[3], new Vector3[3]);
+        mesh.AddBlendShapeFrame("dynamic dog ears", 100, new Vector3[3], new Vector3[3], new Vector3[3]);
+        renderer.sharedMesh = mesh;
         renderer.SetBlendShapeWeight(0, 30);
         VersionCustomizationBuild.Capture(root);
+        Assert.That(renderer.GetBlendShapeWeight(0), Is.EqualTo(100f), "the build copy has the mode's weight before any optimizer");
+        renderer.SetBlendShapeWeight(0, 30); // a step between the capture and VRCFury
+        VersionCustomizationBuild.Settle(root);
         BakeAway(root, renderer, "ulti female");
         Own(renderer.sharedMesh);
-        LogAssert.Expect(LogType.Warning, new System.Text.RegularExpressions.Regex("'ulti female' of 'Body' is built at 30 instead of the mode's 100.*Pick the modes again in MCB"));
+        foreach (var vertex in renderer.sharedMesh.vertices) Assert.That(vertex.y, Is.EqualTo(1f).Within(.0001f), "baked at the mode's 100");
+
         Assert.That(new VersionCustomizationLockHook().OnPreprocessAvatar(root), Is.True);
+        LogAssert.NoUnexpectedReceived();
     }
 
-    [Test] public void ALockedMeshOrObjectAnotherStepRemovedIsReportedAndTheBuildGoesOn()
+    // A shape a step between MCB's capture and VRCFury baked (an optimizer of its own) after another step changed its
+    // weight: MCB cannot tell at which weight it went, so the avatar could upload with a value nobody chose. The build
+    // stops and says which shape and what to do.
+    [Test] public void AShapeBakedBeforeMcbSetItStopsTheBuildSayingWhy()
     {
-        var (root, owner, renderer, physics, _) = ModeAvatar("Mode removed test");
-        ModeService.Set(owner, "female", true);
-        VersionCustomizationBuild.Capture(root);
-        Object.DestroyImmediate(renderer.gameObject);
-        Object.DestroyImmediate(physics);
-        LogAssert.Expect(LogType.Warning, new System.Text.RegularExpressions.Regex("blendshape 'ulti female' was not applied: another build step removed or merged mesh 'Body'"));
-        LogAssert.Expect(LogType.Warning, new System.Text.RegularExpressions.Regex("object 'Physics' was not applied: another build step removed that object"));
-        Assert.That(new VersionCustomizationLockHook().OnPreprocessAvatar(root), Is.True);
+        bool shown = McbBuildSteps.ShowFailures;
+        McbBuildSteps.ShowFailures = false;
+        try
+        {
+            var (root, owner, renderer, _, _) = ModeAvatar("Mode baked early test");
+            ModeService.Set(owner, "female", true);
+            VersionCustomizationBuild.Capture(root);
+            renderer.SetBlendShapeWeight(0, 30);
+            BakeAway(root, renderer, "ulti female");
+            Own(renderer.sharedMesh);
+            VersionCustomizationBuild.Settle(root);
+            LogAssert.Expect(LogType.Log, new System.Text.RegularExpressions.Regex(
+                "The build stopped while MCB was locking the version's modes.*'ulti female' of 'Body' was baked into the mesh at a weight MCB did not set instead of the mode's 100.*Nothing was uploaded"));
+            Assert.That(new VersionCustomizationLockHook().OnPreprocessAvatar(root), Is.False);
+            LogAssert.NoUnexpectedReceived();
+        }
+        finally { McbBuildSteps.ShowFailures = shown; }
+    }
+
+    [Test] public void AMergedMeshIsSaidAndAnObjectTheModesTurnOnStopsTheBuildOnceRemoved()
+    {
+        bool shown = McbBuildSteps.ShowFailures;
+        McbBuildSteps.ShowFailures = false;
+        try
+        {
+            var (root, owner, renderer, physics, _) = ModeAvatar("Mode removed test");
+            ModeService.Set(owner, "female", true);
+            VersionCustomizationBuild.Capture(root);
+            Object.DestroyImmediate(renderer.gameObject);
+            LogAssert.Expect(LogType.Warning, new System.Text.RegularExpressions.Regex("blendshape 'ulti female' was not applied: another build step removed or merged mesh 'Body'"));
+            Assert.That(new VersionCustomizationLockHook().OnPreprocessAvatar(root), Is.True, "the mesh had the mode's weight when it went");
+
+            (root, owner, _, physics, _) = ModeAvatar("Mode object removed test");
+            ModeService.Set(owner, "female", true);
+            VersionCustomizationBuild.Capture(root);
+            Object.DestroyImmediate(physics);
+            LogAssert.Expect(LogType.Log, new System.Text.RegularExpressions.Regex("nother build step removed object 'Physics', which the enabled modes turn on.*would upload without it"));
+            Assert.That(new VersionCustomizationLockHook().OnPreprocessAvatar(root), Is.False);
+
+            (root, owner, _, physics, _) = ModeAvatar("Mode object off removed test");
+            VersionCustomizationBuild.Capture(root);
+            Object.DestroyImmediate(physics);
+            Assert.That(new VersionCustomizationLockHook().OnPreprocessAvatar(root), Is.True, "the modes turn it off: gone is the same");
+            LogAssert.NoUnexpectedReceived();
+        }
+        finally { McbBuildSteps.ShowFailures = shown; }
     }
 
     [Test] public void AStepThatStillFailsSaysWhatFailedWhyAndWhatToDo()
