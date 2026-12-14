@@ -1,5 +1,9 @@
 # My Custom Base (MCB) by Enzo
 
+## 1.15.5 — 2026-12-14
+
+- Installing a version with several meshes (Ultirex V5's feathers) no longer warns about objects that are not bones.
+
 ## 1.15.4 — 2026-12-13
 
 - **A version whose skeleton adds or moves bones installs again** when the outfit links to one of those bones: MCB
