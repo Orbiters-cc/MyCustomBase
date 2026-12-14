@@ -188,6 +188,8 @@ public static partial class NativeMeshPayloadService
         }
 
         int applied = 0;
+        var missingPose = new List<string>();
+        var skinningPose = BonePathsOf(payload);
         foreach (var poseBone in payload.authoringPoseBones)
         {
             if (poseBone == null || string.IsNullOrWhiteSpace(poseBone.path))
@@ -198,8 +200,7 @@ public static partial class NativeMeshPayloadService
             var target = ResolveAvatarTransform(avatarRoot, poseBone.path);
             if (target == null)
             {
-                if (!IsRendererObject(avatarRoot, payload, poseBone.path))
-                    MCBLogger.LogWarning($"[NativeMeshPayload] Could not resolve authoring pose transform '{poseBone.path}'.");
+                if (!IsRendererObject(avatarRoot, payload, poseBone.path) && Deforms(skinningPose, poseBone.path)) missingPose.Add(poseBone.path);
                 continue;
             }
 
@@ -235,6 +236,7 @@ public static partial class NativeMeshPayloadService
             applied++;
         }
 
+        WarnMissingBones(missingPose, "authoring pose");
         AvatarDefinitionGenerationService.ApplyNativeMeshAvatar(avatarRoot, payload);
         if (string.IsNullOrEmpty(payload.sourceFbxPath) && !string.IsNullOrEmpty(basePoseFbxPath)) KeepBasePose(avatarRoot, basePoseFbxPath, versionHumanoid);
         RefreshAvatarSkinnedRenderers(avatarRoot, payload.payloadHash != null && payload.payloadHash.StartsWith("raw:", StringComparison.Ordinal));
@@ -426,6 +428,8 @@ public static partial class NativeMeshPayloadService
             return;
         }
 
+        var missing = new List<string>();
+        var skinning = BonePathsOf(payload);
         foreach (var payloadBone in payload.bones)
         {
             if (payloadBone == null || string.IsNullOrWhiteSpace(payloadBone.path))
@@ -436,13 +440,28 @@ public static partial class NativeMeshPayloadService
             var target = ResolveAvatarTransform(avatarRoot, payloadBone.path);
             if (target == null)
             {
-                if (!IsRendererObject(avatarRoot, payload, payloadBone.path))
-                    MCBLogger.LogWarning($"[NativeMeshPayload] Could not resolve structural bone transform '{payloadBone.path}'.");
+                if (!IsRendererObject(avatarRoot, payload, payloadBone.path) && Deforms(skinning, payloadBone.path)) missing.Add(payloadBone.path);
                 continue;
             }
 
             SetBone(avatarRoot, target, payloadBone.path, payloadBone.localPosition, payloadBone.localRotation, payloadBone.localScale, "Apply Native Mesh Structural Bone Pose", payload.units != null && payload.units.Converts);
         }
+        WarnMissingBones(missing, "pose");
+    }
+
+    // The payload's transform lists hold every object of the version's model: also its other meshes' objects (Ultirex V5's
+    // feather meshes, one payload each, each listing the others: "FthrElbow") and bones nothing is skinned to. Every bone
+    // its renderers are skinned to, and their parents, is on the avatar once EnsurePayloadBones ran (found, or created by
+    // MCB): an object not found that is none of those changes nothing on the avatar and is not missed.
+    /// <summary>Whether a payload path is one its meshes deform with (<see cref="BonePathsOf"/>).</summary>
+    internal static bool Deforms(HashSet<string> skinning, string path) => skinning.Contains((path ?? string.Empty).Trim('/'));
+
+    // Bones the version's meshes are skinned to that the avatar lacks: said once, not once per bone.
+    private static void WarnMissingBones(List<string> missing, string what)
+    {
+        if (missing.Count == 0) return;
+        string named = string.Join(", ", missing.Take(6).Select(p => "'" + GetLastPathSegment(p) + "'")) + (missing.Count > 6 ? $" and {missing.Count - 6} more" : "");
+        MCBLogger.LogWarning($"[NativeMeshPayload] {missing.Count} bone{(missing.Count == 1 ? "" : "s")} the version's meshes follow {(missing.Count == 1 ? "is" : "are")} not on the avatar ({what} not applied to {(missing.Count == 1 ? "it" : "them")}): {named}. Those parts of the mesh may not move as the version made them.");
     }
 
     /// <summary>

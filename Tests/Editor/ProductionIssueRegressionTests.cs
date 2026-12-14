@@ -87,6 +87,59 @@ public sealed class ProductionIssueRegressionTests
         Assert.AreEqual(new Vector3(0, 1, 0), avatarHips.localPosition, "The bones still get the version's pose.");
     }
 
+    // MCB 1.15.4 reports (batch 1215): "Could not resolve structural bone transform 'FthrElbow'" and six more lines at one
+    // install. A version's payload lists every object of its model, its other meshes' objects too (Ultirex V5's feather
+    // meshes, one payload each, each listing the others), and bones nothing is skinned to. Neither is needed on the avatar.
+    // A bone the version's meshes do follow is added by MCB, so it is never missing.
+    [Test] public void ObjectsTheVersionsMeshesDoNotFollowAreNotMissed()
+    {
+        var payload = Own(ScriptableObject.CreateInstance<NativeMeshPayloadAsset>());
+        payload.payloadHash = "raw:issue-feathers";
+        var model = Own(new GameObject("Version")).transform;
+        var armature = new GameObject("Armature").transform; armature.SetParent(model, false);
+        var hips = new GameObject("Hips").transform; hips.SetParent(armature, false); hips.localPosition = new Vector3(0, 1, 0);
+        void Listed(string path, Vector3 position)
+        {
+            payload.bones.Add(new NativeMeshPayloadBone { path = path, localPosition = position, localRotation = Quaternion.identity, localScale = Vector3.one });
+            payload.authoringPoseBones.Add(new NativeMeshPayloadAuthoringPoseBone { path = path, localRotationDelta = Quaternion.identity, localScaleMultiplier = Vector3.one });
+        }
+        Listed("Armature", Vector3.zero);
+        Listed("Armature/Hips", hips.localPosition);
+        Listed("FthrElbow", Vector3.zero);                       // another mesh's object
+        Listed("Armature/Hips/Tip", new Vector3(0, .1f, 0));     // a bone nothing is skinned to
+        Listed("Armature/Hips/Tail1", new Vector3(0, 0, -.1f));  // skinned: the mesh follows it
+        Listed("Armature/Hips/Tail1/Tail2", new Vector3(0, 0, -.1f));
+        var mesh = Own(new Mesh { name = "Body" });
+        mesh.vertices = new[] { hips.position, hips.position + Vector3.right * .1f, hips.position + Vector3.up * .1f };
+        mesh.triangles = new[] { 0, 1, 2 };
+        mesh.boneWeights = new[] { new BoneWeight { boneIndex0 = 0, weight0 = 1 }, new BoneWeight { boneIndex0 = 1, weight0 = 1 }, new BoneWeight { boneIndex0 = 2, weight0 = 1 } };
+        mesh.bindposes = new[] { hips.worldToLocalMatrix * model.localToWorldMatrix, Matrix4x4.identity, Matrix4x4.identity };
+        payload.renderers.Add(new NativeMeshPayloadRenderer { avatarPath = "Body", fbxMeshPath = "Body", meshName = "Body", rendererName = "Body", mesh = mesh,
+            localRotation = Quaternion.identity, localScale = Vector3.one, rootBonePath = "Armature/Hips",
+            bonePaths = new List<string> { "Armature/Hips", "Armature/Hips/Tail1", "Armature/Hips/Tail1/Tail2" } });
+
+        var avatar = Own(new GameObject("Avatar"));
+        avatar.AddComponent<MyCustomBase>();
+        var avatarArmature = new GameObject("Armature").transform; avatarArmature.SetParent(avatar.transform, false);
+        var avatarHips = new GameObject("Hips").transform; avatarHips.SetParent(avatarArmature, false); avatarHips.localPosition = new Vector3(0, .9f, 0);
+        var body = new GameObject("Body"); body.transform.SetParent(avatar.transform, false);
+        body.AddComponent<SkinnedMeshRenderer>();
+
+        NativeMeshPayloadService.ApplyPayloadToAvatar(avatar.transform, payload);
+        NativeMeshPayloadService.ApplyPayloadAuthoringPose(avatar.transform, payload);
+
+        var warnings = Logged(LogType.Warning);
+        CollectionAssert.IsEmpty(warnings.Where(m => m.Contains("FthrElbow") || m.Contains("'Tip'")), "Objects the version's meshes do not follow are not missed.");
+        CollectionAssert.IsEmpty(warnings.Where(m => m.Contains("Could not resolve structural bone transform") || m.Contains("Could not resolve authoring pose transform")),
+            "No warning per bone.");
+        CollectionAssert.IsEmpty(warnings.Where(m => m.Contains("the version's meshes follow")), "Nothing the meshes follow is missing.");
+        var tail = avatarHips.Find("Tail1");
+        Assert.NotNull(tail, "A bone the version's mesh follows is added by MCB.");
+        Assert.NotNull(tail.Find("Tail2"));
+        Assert.AreEqual(new Vector3(0, 0, -.1f), tail.localPosition, "with the version's pose");
+        Assert.AreEqual(new Vector3(0, 1, 0), avatarHips.localPosition, "The bones the avatar has still get the version's pose.");
+    }
+
     // ---- 2. "Advanced mesh payload points to a source FBX that is not present in this project" ----
 
     private NativeMeshPayloadAsset SavedPayload(string sourcePath, string sourceHash)
