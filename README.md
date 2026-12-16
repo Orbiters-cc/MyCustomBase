@@ -1,5 +1,10 @@
 # My Custom Base (MCB) by Enzo
 
+## 1.15.6 — 2026-12-16
+
+- MCB now validates the avatar's `mcb logic` root at apply time, in the Inspector, and before build. When `mcb logic` or required mode targets are missing, MCB offers a targeted **Restore MCB logic** action that restores missing objects from the installed version while keeping your other edits.
+- When `mcb logic` has been renamed or duplicated, MCB names the affected mode and leaves the avatar untouched instead of overwriting or guessing, and disabled mode options no longer block builds when their targets are absent.
+
 ## 1.15.5 — 2026-12-14
 
 - Installing a version with several meshes (Ultirex V5's feathers) no longer warns about objects that are not bones.
