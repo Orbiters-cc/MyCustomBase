@@ -1058,6 +1058,20 @@ public partial class VersionActions
                 {
                     string packagePath = MCBUtils.GetLogicPackagePath(versionForAssets);
                     fileManagerService.InstantiatePreparedLogicPrefab(packagePath, root);
+                    if (!string.IsNullOrEmpty(packagePath))
+                    {
+                        var directRoots = McbLogicHealth.DirectLogicRoots(root);
+                        if (directRoots.Count != 1)
+                        {
+                            success = false;
+                            string why = directRoots.Count == 0
+                                ? $"The version's '{MCBLogicPrefabService.LogicRootName}' prefab could not be instantiated from its package."
+                                : $"Expected one '{MCBLogicPrefabService.LogicRootName}' root after install, found {directRoots.Count}.";
+                            MCBLogger.LogError("[VersionActions] Logic prefab validation failed; restoring the previous version. " + why);
+                            session.warningsModule?.AddWarning(LeftUnchanged(why), MessageType.Error, "Apply failed");
+                            failureShown = true;
+                        }
+                    }
                     profile.Mark("Imported/instantiated logic prefab");
                 }
             }
@@ -1296,7 +1310,7 @@ public partial class VersionActions
                 session.customBaseTarget.modeChoices.RemoveAll(choice => choice.assetId == resetAssetId);
                 ClearAppliedVersionState();
             }
-            else
+            else if (success)
             {
                 try
                 {

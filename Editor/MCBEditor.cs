@@ -424,6 +424,50 @@ public class MCBEditor : UnityEditor.Editor
             hasContent = true;
         }
 
+        // Missing, renamed or duplicate "mcb logic" root stops builds: show a guided notice and targeted restore when unambiguous.
+        var logicReport = customBaseTarget != null ? McbLogicHealth.Inspect(customBaseTarget) : null;
+        if (logicReport != null && !logicReport.IsOk)
+        {
+            var notice = CreateStatusMessage(logicReport.Title, logicReport.GuidanceMessage, HelpBoxMessageType.Warning);
+            if (logicReport.CanAutoRestore)
+            {
+                var restore = AvatarOptionsModule.CreateOptionButton("Restore MCB logic", () =>
+                {
+                    try
+                    {
+                        var version = customBaseTarget.appliedCustomBaseVersion ?? new CustomBaseVersion
+                        {
+                            assetId = customBaseTarget.appliedCustomBaseAssetId,
+                            version = customBaseTarget.appliedCustomBaseVersionString,
+                        };
+                        McbLogicHealth.ResolveInstalledLogicPrefab(customBaseTarget, out bool needsImport);
+                        if (needsImport)
+                        {
+                            string pkg = MCBUtils.GetLogicPackagePath(version);
+                            if (!string.IsNullOrEmpty(pkg))
+                                MCBWork.Drain(Session.fileManagerService.PrepareLogicPrefabCoroutine(pkg));
+                        }
+                        var repair = McbLogicHealth.RestoreMissingLogic(customBaseTarget);
+                        if (!repair.Repaired && !repair.AlreadyHealthy)
+                            EditorUtility.DisplayDialog("Could not restore MCB logic", repair.Message, "OK");
+                        serializedObject?.Update();
+                        RefreshStatusMessagesUIToolkit();
+                        avatarOptionsModule?.RefreshUIToolkit();
+                        SceneView.RepaintAll();
+                    }
+                    catch (System.Exception ex)
+                    {
+                        MCBLogger.LogError("[MCB] Restore MCB logic failed: " + ex.Message, customBaseTarget);
+                        EditorUtility.DisplayDialog("Could not restore MCB logic", ex.Message, "OK");
+                    }
+                });
+                restore.AddToClassList("mcb-status-message__action");
+                notice.Q(className: "mcb-avatar-helpbox__content")?.Add(restore);
+            }
+            statusHost.Add(notice);
+            hasContent = true;
+        }
+
         if (hasMajorUpdateLockout)
         {
             var status = MCBPackageVersionService.CurrentStatus;

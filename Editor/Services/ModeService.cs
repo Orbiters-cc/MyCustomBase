@@ -61,7 +61,7 @@ public static class ModeService
             if (enabled) on.Add(id);
         }
         // Resolve everything first; a missing reference must not partially switch the avatar.
-        ValidateTargets(AvatarPaths.Root(owner), config);
+        ValidateTargets(AvatarPaths.Root(owner), config, on);
         OwnReferences.Adopt(owner);
         Undo.RecordObject(owner, "Change MCB mode");
         Remember(owner, config, on);
@@ -83,20 +83,66 @@ public static class ModeService
         return string.IsNullOrEmpty(path) ? null : AssetDatabase.LoadAssetAtPath<AnimationClip>(path);
     }
 
-    public static void ValidateTargets(Transform root, ModeConfiguration config)
+    public static void ValidateTargets(Transform root, ModeConfiguration config) => ValidateTargets(root, config, null);
+
+    public static void ValidateTargets(Transform root, ModeConfiguration config, ICollection<string> enabledIds)
     {
+        if (config?.options == null) return;
+        var logicReport = McbLogicHealth.Inspect(root, config, enabledIds, enabledOnly: enabledIds != null);
+        if (!logicReport.IsOk) throw new AvatarProblemException(logicReport.GuidanceMessage);
+
+        var enabled = enabledIds != null ? new HashSet<string>(enabledIds, StringComparer.Ordinal) : null;
         foreach (var option in config.options)
         {
+            if (option == null) continue;
+            bool required = enabled == null || enabled.Contains(option.id);
+            string label = string.IsNullOrWhiteSpace(option.label) ? option.id : option.label;
             foreach (var shape in option.blendshapes)
             {
-                var smr = AvatarPaths.Renderer(root, shape.mesh) ?? throw new InvalidOperationException($"'{shape.mesh}' must resolve to exactly one object; it has 0 matches.");
+                if (!required) continue;
+                var smr = AvatarPaths.Renderer(root, shape.mesh) ?? throw new AvatarProblemException($"Mode '{label}': '{shape.mesh}' must resolve to exactly one object; it has 0 matches.");
                 if (smr?.sharedMesh == null || smr.sharedMesh.GetBlendShapeIndex(shape.name) < 0)
-                    throw new InvalidOperationException($"Mode '{option.label}': missing blendshape '{shape.mesh}/{shape.name}'.");
+                    throw new AvatarProblemException($"Mode '{label}': missing blendshape '{shape.mesh}/{shape.name}'.");
             }
-            foreach (var state in option.gameObjects) AvatarPaths.Resolve(root, state.path);
+            foreach (var state in option.gameObjects)
+            {
+                if (required)
+                {
+                    try { AvatarPaths.Resolve(root, state.path); }
+                    catch (InvalidOperationException ex) { throw new AvatarProblemException($"Mode '{label}': {ex.Message}"); }
+                }
+                else if (config.IsExclusive(option))
+                {
+                    // A disabled exclusive option's missing object is already absent, but duplicates are still ambiguous.
+                    if (HasDuplicatePath(root, state.path))
+                        throw new AvatarProblemException($"Mode '{label}': '{state.path}' matches more than one object on this avatar.");
+                }
+            }
             foreach (string guid in option.animations)
-                if (Clip(guid) == null) throw new InvalidOperationException($"Mode '{option.label}': its animation is missing from this project.");
+                if (required && Clip(guid) == null) throw new AvatarProblemException($"Mode '{label}': its animation is missing from this project.");
         }
+    }
+
+    private static bool HasDuplicatePath(Transform root, string path)
+    {
+        if (root == null || string.IsNullOrEmpty(path)) return false;
+        var current = new List<Transform> { root };
+        foreach (string segment in path.Split('/'))
+        {
+            var next = new List<Transform>();
+            foreach (var parent in current)
+            {
+                for (int i = 0; i < parent.childCount; i++)
+                {
+                    var child = parent.GetChild(i);
+                    if (child != null && string.Equals(child.name, segment, StringComparison.Ordinal)) next.Add(child);
+                }
+            }
+            if (next.Count > 1) return true;
+            if (next.Count == 0) return false;
+            current = next;
+        }
+        return current.Count > 1;
     }
 
     public static Plan BuildPlan(ModeConfiguration config, ICollection<string> enabled)
@@ -148,8 +194,9 @@ public static class ModeService
         var config = owner.appliedCustomization?.modes;
         if (config?.options == null || config.options.Count == 0) return;
         var root = AvatarPaths.Root(owner);
-        ValidateTargets(root, config);
-        var plan = BuildPlan(config, EnabledIds(owner));
+        var enabled = EnabledIds(owner);
+        ValidateTargets(root, config, enabled);
+        var plan = BuildPlan(config, enabled);
         Undo.RecordObject(owner, "Apply MCB modes");
         // What the modes move or switch: going back compares the person's edits against it.
         var touched = plan.Objects.Keys.Concat(plan.Properties.Keys.Select(b => b.path)).Distinct(StringComparer.Ordinal)

@@ -75,8 +75,9 @@ public static class VersionCustomizationBuild
         {
             // Bone poses and other animated values were applied to the scene with the modes; the build keeps them.
             // Blendshapes and objects are locked against the avatar's own animations.
-            ModeService.ValidateTargets(avatar.transform, config.modes);
-            var modes = ModeService.BuildPlan(config.modes, ModeService.EnabledIds(owner));
+            var enabled = ModeService.EnabledIds(owner);
+            McbLogicHealth.ValidateForBuild(owner, avatar.transform, config.modes, enabled);
+            var modes = ModeService.BuildPlan(config.modes, enabled);
             foreach (var shape in modes.LockedShapes)
             {
                 var target = AvatarPaths.Renderer(avatar.transform, shape.mesh)?.transform;
