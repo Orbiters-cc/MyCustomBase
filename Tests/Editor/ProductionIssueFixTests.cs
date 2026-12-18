@@ -403,11 +403,108 @@ public sealed class ProductionIssueFixTests
     {
         var warnings = new WarningsModule();
         warnings.AddWarning("12 of the 35 blendshapes … are not on Ultirex V5's body …", MessageType.Warning, "Face tracking");
-        warnings.AddWarning("3 blendshapes … are not on Ultirex V5's body …", MessageType.Warning, "Blendshapes");
+        warnings.AddWarning("A few of your own animations move shapes Ultirex V5's body doesn't have …", MessageType.Info, "Animations on the new body");
         warnings.AddWarning("Something else MCB said.", MessageType.Warning, "Left over from UltiPaw");
 
         VersionActions.ForgetBodyWarnings(warnings);
 
         CollectionAssert.AreEqual(new[] { "Left over from UltiPaw" }, warnings.Entries.Select(w => w.title).ToArray());
+    }
+
+    // The face tracking card is about the avatar: the window's own clearing (another asset, a version list refresh) leaves
+    // it; it goes once it no longer holds.
+    [Test] public void AWarningThatChecksItselfStaysUntilItNoLongerHolds()
+    {
+        var warnings = new WarningsModule();
+        bool holds = true;
+        warnings.Add(new WarningsModule.WarningEntry { title = "Face tracking", message = "Made for the previous body.", type = MessageType.Warning, stillApplies = () => holds });
+        warnings.AddWarning("No compatible versions found.", MessageType.Warning);
+
+        warnings.Clear();
+        CollectionAssert.AreEqual(new[] { "Face tracking" }, warnings.Entries.Select(w => w.title).ToArray());
+        warnings.Recheck();
+        Assert.AreEqual(1, warnings.Entries.Count);
+        holds = false;
+        warnings.Recheck();
+        Assert.IsEmpty(warnings.Entries);
+    }
+
+    // R3-6: the same card said again while it is hidden (it stopped holding) shows again, checking itself with what it was
+    // given this time; said again while shown, it stays one card.
+    [Test] public void AHiddenWarningSaidAgainShows()
+    {
+        var warnings = new WarningsModule();
+        bool first = true, second = true;
+        int changed = 0;
+        warnings.Changed += () => changed++;
+        warnings.Add(new WarningsModule.WarningEntry { title = "Face tracking", message = "Made for the previous body.", type = MessageType.Warning, stillApplies = () => first });
+        first = false;
+        warnings.Recheck();
+        Assert.IsEmpty(warnings.Entries, "hidden while it doesn't hold");
+
+        changed = 0;
+        warnings.Add(new WarningsModule.WarningEntry { title = "Face tracking", message = "Made for the previous body.", type = MessageType.Warning, stillApplies = () => second });
+        Assert.AreEqual(new[] { "Face tracking" }, warnings.Entries.Select(w => w.title).ToArray(), "said again: shown");
+        Assert.AreEqual(1, changed, "the window redraws");
+        warnings.Recheck();
+        Assert.AreEqual(1, warnings.Entries.Count, "checked with the new entry's own test");
+
+        warnings.Add(new WarningsModule.WarningEntry { title = "Face tracking", message = "Made for the previous body.", type = MessageType.Warning, stillApplies = () => second });
+        Assert.AreEqual(1, warnings.Entries.Count, "said again while shown: still one card");
+        warnings.Stop();
+    }
+
+    // The face tracking card is checked once after a change under its avatar (not after changes elsewhere), comes back when
+    // it holds again (Remove brought the old setup back), goes for good on OK or the next version, and nothing is watched
+    // once no such card is left.
+    [Test] public void AWarningThatChecksItselfComesBackAndIsWatchedOnlyWhileItIsThere()
+    {
+        var avatar = new GameObject("Avatar");
+        var child = new GameObject("Face tracking"); child.transform.SetParent(avatar.transform);
+        var elsewhere = new GameObject("Elsewhere");
+        try
+        {
+            var warnings = new WarningsModule();
+            bool holds = true;
+            WarningsModule.WarningEntry Card() => new WarningsModule.WarningEntry { title = "Face tracking", message = "Made for the previous body.", stillApplies = () => holds, watches = avatar };
+            var card = Card();
+            warnings.Add(card);
+            Assert.IsTrue(warnings.Watching);
+            Assert.IsTrue(warnings.Concerns(child), "a change under the avatar");
+            var clip = new AnimationClip();
+            Assert.IsTrue(warnings.Concerns(clip), "an animation it may play");
+            Object.DestroyImmediate(clip);
+            Assert.IsFalse(warnings.Concerns(elsewhere), "a change elsewhere in the scene");
+
+            holds = false;
+            warnings.Recheck();
+            Assert.IsEmpty(warnings.Entries, "hidden while it doesn't hold");
+            Assert.IsTrue(warnings.Watching, "still watched");
+            holds = true;
+            warnings.Recheck();
+            Assert.AreEqual(new[] { "Face tracking" }, warnings.Entries.Select(w => w.title).ToArray(), "back once it holds again");
+
+            warnings.Dismiss(card);
+            Assert.IsEmpty(warnings.Entries);
+            Assert.IsFalse(warnings.Watching, "OK: nothing left to watch");
+            warnings.Add(Card());
+            VersionActions.ForgetBodyWarnings(warnings);
+            Assert.IsFalse(warnings.Watching, "the next version took it");
+            warnings.Add(Card());
+            warnings.Stop();
+            Assert.IsFalse(warnings.Watching, "the window closed");
+            warnings.Resume();
+            Assert.IsTrue(warnings.Watching);
+            Object.DestroyImmediate(avatar);
+            warnings.Recheck();
+            Assert.IsEmpty(warnings.Entries, "its avatar is gone");
+            Assert.IsFalse(warnings.Watching);
+            warnings.Stop();
+        }
+        finally
+        {
+            if (avatar != null) Object.DestroyImmediate(avatar);
+            Object.DestroyImmediate(elsewhere);
+        }
     }
 }

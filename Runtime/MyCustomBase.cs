@@ -34,6 +34,17 @@ public sealed class InstalledRenderer
     public Mesh mesh;
 }
 
+// A face shape the avatar's descriptor named (a viseme, the jaw flap, an eyelid: slot "viseme aa", "jaw", "eyelid 0")
+// that an installed version's mesh lacks: MCB named the version's own shape for it (set, "" for none), and going back to a
+// mesh with the person's own shape names that again.
+[Serializable]
+public sealed class DescriptorShapeMemory
+{
+    public string slot;
+    public string own;
+    public string set;
+}
+
 // Represents a blendshape with a default value in creator mode.
 [Serializable]
 public class CreatorCorrectiveBlendshapeEntry
@@ -207,6 +218,8 @@ public class MyCustomBase : MonoBehaviour
     [HideInInspector] public PoseLedger poseLedger = new PoseLedger();
     // The armature units the installed version was put in (see AppliedUnits).
     [HideInInspector] public AppliedUnits appliedUnits = new AppliedUnits();
+    // The descriptor's face shapes an installed version's mesh lacks, with the version's own named instead (see DescriptorShapeMemory).
+    [HideInInspector] public List<DescriptorShapeMemory> descriptorShapes = new List<DescriptorShapeMemory>();
     // The model (or prefab) this avatar's skeleton comes from, as found by its first install: its rest is the reference
     // the person's posing is measured against (also once the avatar's prefab is unpacked).
     [HideInInspector] public GameObject poseReference;

@@ -201,7 +201,7 @@ public static class SmrPathService
                 }
 
                 Undo.RecordObject(targetSmr, "Refresh Mesh from FBX");
-                EyelidBlendshapes.Assign(targetSmr, replacementMesh);
+                DescriptorFaceShapes.Assign(targetSmr, replacementMesh);
                 EditorUtility.SetDirty(targetSmr);
                 refreshedRenderers.Add(targetSmr);
                 refreshedCount++;
@@ -862,7 +862,7 @@ public static class SmrPathService
 
         // The renderer's own object keeps its parent and pose: only its mesh state is the model's.
         Undo.RecordObject(plan.target, "Restore FBX Renderer State");
-        EyelidBlendshapes.Assign(plan.target, plan.source.sharedMesh);
+        DescriptorFaceShapes.Assign(plan.target, plan.source.sharedMesh);
         plan.target.bones = plan.resolvedBones;
         plan.target.rootBone = plan.resolvedRootBone;
         // Bounds validation requires the restored bone palette to match this mesh.
@@ -961,7 +961,7 @@ public static class SmrPathService
             if (!meshLookup.TryGetValue(smr.sharedMesh.name, out var replacementMesh)) continue;
 
             Undo.RecordObject(smr, "Refresh Mesh from FBX");
-            EyelidBlendshapes.Assign(smr, replacementMesh);
+            DescriptorFaceShapes.Assign(smr, replacementMesh);
             EditorUtility.SetDirty(smr);
             refreshedCount++;
         }

@@ -133,6 +133,8 @@ public class MCBEditor : UnityEditor.Editor
         session.AuthenticationChanged += OnAuthenticationChanged;
         session.ModelsDetected += OnModelsDetected;
         session.warningsModule.Changed += OnWarningsChanged;
+        // The session outlives the window: what the avatar's face tracking needs is read again each time it opens.
+        FaceTrackingCard.Show(session);
 
         // Ensure ProgressBarManager is initialized early so it subscribes to task events
         var __ensureProgressBars = ProgressBarManager.Instance;
@@ -485,6 +487,8 @@ public class MCBEditor : UnityEditor.Editor
             {
                 statusHost.Add(CreateStatusMessage(null, GetOfflineSavedVersionsMessage(), HelpBoxMessageType.Info));
                 hasContent = true;
+                // What applying a saved version found (face tracking for the previous body...) shows offline too.
+                hasContent |= warningsModule != null && warningsModule.BuildUIToolkit(statusHost);
             }
         }
         else if (HasServerAccess)
@@ -498,6 +502,7 @@ public class MCBEditor : UnityEditor.Editor
         {
             statusHost.Add(CreateStatusMessage(null, GetOfflineSavedVersionsMessage(), HelpBoxMessageType.Info));
             hasContent = true;
+            hasContent |= warningsModule != null && warningsModule.BuildUIToolkit(statusHost);
         }
 
         statusHost.style.display = hasContent ? DisplayStyle.Flex : DisplayStyle.None;
@@ -546,6 +551,9 @@ public class MCBEditor : UnityEditor.Editor
     private void OnWarningsChanged()
     {
         RefreshStatusMessagesUIToolkit();
+        // A warning that checks the avatar changed its verdict (face tracking replaced, or brought back by Undo): what the
+        // avatar options list (ReFit's clothing) shows may have changed with it.
+        session?.RequestRefresh(McbViewParts.AvatarOptions);
         Repaint();
     }
 

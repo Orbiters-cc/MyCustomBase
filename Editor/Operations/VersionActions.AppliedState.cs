@@ -389,6 +389,7 @@ public partial class VersionActions
         Undo.RecordObject(session.customBaseTarget, UpdateStateUndoName);
         session.customBaseTarget.appliedCustomization = new VersionCustomization();
         session.customBaseTarget.appliedUnits = new AppliedUnits();
+        session.customBaseTarget.descriptorShapes.Clear();
         session.customBaseTarget.appliedCustomBaseVersion = null;
         session.customBaseTarget.appliedCustomBaseAssetId = 0;
         session.customBaseTarget.versionOriginalModels.Clear();
@@ -403,6 +404,7 @@ public partial class VersionActions
         SyncAppliedVersionBlendshapeLinkCache(null);
         SyncAppliedVersionAnimationPositionOffsetCache(null);
         EditorUtility.SetDirty(session.customBaseTarget);
+        PrefabUtility.RecordPrefabInstancePropertyModifications(session.customBaseTarget);
     }
 
     private CustomBaseVersion ResolvePersistedAppliedVersion(IReadOnlyList<CustomBaseVersion> candidateVersions = null)

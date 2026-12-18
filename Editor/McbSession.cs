@@ -190,6 +190,9 @@ public sealed partial class McbSession
         LoadUnsubmittedVersions();
         userCustomVersions = UserCustomVersionService.Instance.GetAll();
         HookStaticEvents();
+        warningsModule.Resume();
+        // Read from the avatar as it is: face tracking made for the previous body is said whenever MCB opens on it.
+        FaceTrackingCard.Show(this);
         AsyncVersionService.Instance.OnVersionsUpdated += OnVersionsUpdated;
         AsyncVersionService.Instance.OnVersionFetchError += OnVersionFetchError;
         AuthenticationService.Changed += SyncAuthentication;
@@ -204,6 +207,7 @@ public sealed partial class McbSession
     {
         if (!started) return;
         started = false;
+        warningsModule.Stop();
         announce.Cancel();
         AsyncVersionService.Instance.OnVersionsUpdated -= OnVersionsUpdated;
         AsyncVersionService.Instance.OnVersionFetchError -= OnVersionFetchError;

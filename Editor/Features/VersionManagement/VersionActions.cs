@@ -535,31 +535,48 @@ public partial class VersionActions
     }
 
     /// <summary>
-    /// Takes the previous install's "Face tracking" and "Blendshapes" warnings off MCB's window: they named the body that
-    /// was on the avatar then ("Ultirex V5's body" stayed after moving to V5.1).
+    /// Takes the previous install's face tracking cards and "Animations on the new body" note off MCB's window: they named
+    /// the body that was on the avatar then ("Ultirex V5's body" stayed after moving to V5.1).
     /// </summary>
     internal static void ForgetBodyWarnings(WarningsModule warnings) => warnings?.ClearTitled(BodyWarningTitles);
 
-    internal static readonly string[] BodyWarningTitles = { "Face tracking", "Blendshapes" };
+    internal static readonly string[] BodyWarningTitles = { FaceTrackingCard.Title, FaceTrackingCard.DoneTitle, "Animations on the new body" };
 
     /// <summary>
-    /// Says, in MCB's window and in the issue reports, which blendshapes the avatar's face tracking and other animations moved
-    /// that the version's body does not have.
+    /// Says, in MCB's window and in the issue reports, what the avatar's own animations moved that the version's body does
+    /// not have (the note goes away once nothing moves them any more, and comes back if something does again, until OK or
+    /// the next version), and shows the face tracking card (<see cref="FaceTrackingCard"/>) when its face tracking was made
+    /// for the previous body.
     /// </summary>
     private void WarnLostBlendshapes(Transform root, List<DrivenBlendShapes.Driven> driven, CustomBaseVersion version)
     {
         try
         {
             var lost = DrivenBlendShapes.Missing(root, driven);
-            string title = !string.IsNullOrEmpty(version?.title) ? version.title : version != null ? "version " + version.version : null;
-            foreach (string message in DrivenBlendShapes.Messages(lost, title))
+            var target = session.customBaseTarget;
+            string body = target != null && !string.IsNullOrWhiteSpace(target.appliedCustomBaseName) ? target.appliedCustomBaseName : null;
+            foreach (string remapped in DescriptorFaceShapes.Remapped(root.GetComponentInChildren<MyCustomBase>(true)))
+                MCBLogger.Log("[MCB] The avatar's descriptor now names " + (body ?? "the version") + "'s own face shape: " + remapped + ".");
+            var avatar = root.gameObject;
+            List<DrivenBlendShapes.Lost> now = null;
+            int readAt = -1;
+            List<DrivenBlendShapes.Lost> Now()
             {
-                MCBLogger.LogWarning("[MCB] " + message);
-                // The panel's card is titled "Face tracking": its text does not say it again.
-                const string faceTracking = "Face tracking: ";
-                bool face = message.StartsWith(faceTracking, StringComparison.Ordinal);
-                session.warningsModule?.AddWarning(face ? message.Substring(faceTracking.Length) : message, MessageType.Warning, face ? BodyWarningTitles[0] : BodyWarningTitles[1]);
+                if (readAt != WarningsModule.Checks) { now = DrivenBlendShapes.Missing(avatar.transform, driven); readAt = WarningsModule.Checks; }
+                return now;
             }
+            foreach (var (note, details) in DrivenBlendShapes.Notes(lost, body))
+            {
+                MCBLogger.LogWarning("[MCB] " + note + " " + details);
+                session.warningsModule?.Add(new WarningsModule.WarningEntry
+                {
+                    message = note, details = details, title = BodyWarningTitles[2], type = MessageType.Info,
+                    stillApplies = () => avatar != null && Now().Any(l => l.Shapes.Count > l.FaceTracking.Count),
+                    watches = avatar,
+                });
+            }
+            // Face tracking, the avatar's face: shown last, so first in MCB's window (the newest warning shows on top).
+            FaceTrackingCard.Show(session, report: true);
         }
         catch (Exception ex) { MCBLogger.LogWarning("[MCB] The blendshapes the avatar's animations move could not be checked: " + ex.Message); }
     }
@@ -1301,7 +1318,6 @@ public partial class VersionActions
                 }
             }
             profile.Mark("Applied blendshape defaults/preservation and slider state");
-            if (!isReset && driven != null) WarnLostBlendshapes(root, driven, version);
 
             if (isReset)
             {
@@ -1325,6 +1341,8 @@ public partial class VersionActions
                     failureShown = true;
                 }
             }
+            // Once the avatar says which body it has now: the notes name it.
+            if (!isReset && success && driven != null) WarnLostBlendshapes(root, driven, version);
             ReportApplyProgress(0.98f, "Saving applied version state...");
             profile.Mark("Updated persisted applied-version state");
         }

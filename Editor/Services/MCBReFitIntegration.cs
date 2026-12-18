@@ -53,6 +53,8 @@ public static partial class MCBReFitIntegration
         foreach (var smr in root.GetComponentsInChildren<SkinnedMeshRenderer>(true))
         {
             if (smr == null || smr.sharedMesh == null || RefitCandidates.IsEditorHelper(smr)) continue;
+            // Left out of uploads (EditorOnly): the debug display mesh of face tracking a replace left out is not clothing.
+            if (!customBase && smr.GetComponentsInParent<Transform>(true).Any(t => t.CompareTag("EditorOnly"))) continue;
             if ((IsBodyRenderer(smr, baseMeshes) || IsVersionRenderer(target, root, smr)) == customBase) result.Add(smr);
         }
         return result;

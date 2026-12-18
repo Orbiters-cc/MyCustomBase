@@ -41,6 +41,9 @@
 .mcb-pill--danger { background-color: rgba(255, 92, 97, 0.12); color: #ff8f93; }
 .mcb-pill--danger:hover:enabled { background-color: rgba(255, 92, 97, 0.22); }
 .mcb-pill--small { height: 24px; min-height: 24px; padding: 0 10px 0 10px; border-radius: 12px; font-size: 11px; }
+/* Pills in a notice's actions wrap: each keeps its gap on the right and below, so wrapped rows line up on the left. */
+.mcb-avatar-helpbox__actions .mcb-pill { margin: 0 6px 6px 0; }
+.mcb-avatar-helpbox__actions--pills { margin-bottom: -6px; }
 
 .mcb-icon-action {
     width: 26px; height: 26px; min-width: 26px; margin-left: 6px; border-radius: 13px;

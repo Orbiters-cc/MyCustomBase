@@ -1,5 +1,21 @@
 # My Custom Base (MCB) by Enzo
 
+## 1.15.7 — 2026-12-17
+
+- **Lip sync and blinking keep working on the new body.** When a version's face names its visemes differently (Rexouium 1.7's `Viseme_AA`, Ultirex V5's `AA_V_AA`), installing it points the avatar's visemes, jaw flap and eyelids at the version's own shapes, so VRCFury's Blendshape Optimizer no longer removes them. Going back restores the avatar's own exactly; Undo and Redo do too.
+- **Face tracking made for the previous body is fixed in one click.** The warning names the old face tracking object and the body ("70 of the 79 face shapes it moves aren't on Ultirex", the same numbers My Avatar's card shows, from one shared check), with the missing shapes in its tooltip. **Replace face tracking** swaps in VRChat face tracking made for this body through My Avatar, in one Undo step; the old one stays in the scene, left out of uploads. A short confirmation then says what to do next, with **Undo**, **Open in My Avatar** and VRChat's face tracking guide. When something needs your say first (a download, a review, an old setup carrying something else), My Avatar's face tracking card opens instead and asks. Without My Avatar, the warning says to install it. Nothing is replaced on its own at install.
+- The warning is read from the avatar as it is: it shows again whenever MCB's window opens (after Unity restarts too) while the face tracking still doesn't fit, goes away by itself once it does, and comes back with Undo. My Avatar's own legacy template (renamed to the body's shapes at upload) never raises it.
+- The note about other animations is calmer: an info note naming the controllers that move the shapes (belly, gestures, cheek squish), with the shapes themselves in its tooltip.
+- Warnings name the asset ("Ultinova"), never the version's title.
+- The face tracking warning only appears for real face tracking (what brings the tracked values to the avatar, the same definition My Avatar uses). Controllers that only read whether tracking is on or react to it (Novabeast's FX, Druffle's gestures and blinking) go to the calm note.
+- When face tracking is merged into the avatar's own FX, only shapes moved by layers that read tracked values count as face tracking; the avatar's other lost shapes (Ultinova's smile and fur toggles, Rexouium 1.6's correctives) go to the calm note, and the warning stays away when no face tracking shape is lost.
+- The same warning said again while it is hidden shows again.
+- ReFit no longer lists meshes left out of uploads (a replaced face tracking's debug display) as clothing, and its list follows a replace, Undo and Redo without reopening MCB.
+- Visemes and the jaw flap follow when lip sync uses them; a name not in use stays exactly as it is (no visemes stay no visemes). Eyelids always keep their shape, so an index never ends up on another shape. What an install changed always comes back on going back, even after lip sync or eye look were switched meanwhile, and a field set by hand on the version stays yours. A shape is always found from the avatar's own name, so a version that lacked it in between no longer leaves it empty.
+- On an avatar that is a prefab instance, these changes are kept as its overrides: saving and reopening the scene no longer undoes them.
+- Warnings (including the face tracking one and its button) also show while a saved version is applied offline. The face tracking card checks itself a moment after a change to its avatar only (a few milliseconds, not on every edit in the scene), comes back if the old setup does (Remove, Undo), and goes for good on OK or with the next version.
+- Another avatar placed under the avatar is no longer counted as part of it.
+
 ## 1.15.6 — 2026-12-16
 
 - MCB now validates the avatar's `mcb logic` root at apply time, in the Inspector, and before build. When `mcb logic` or required mode targets are missing, MCB offers a targeted **Restore MCB logic** action that restores missing objects from the installed version while keeping your other edits.
