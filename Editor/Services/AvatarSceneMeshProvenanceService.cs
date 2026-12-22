@@ -40,6 +40,30 @@ public static class AvatarSceneMeshProvenanceService
         return MovedSource(sourcePath, payload.sourceFbxHash);
     }
 
+    /// <summary>Whether a scene mesh is an installed version's native mesh (a payload asset), not a model file's mesh.</summary>
+    internal static bool IsVersionPayload(Mesh mesh)
+    {
+        mesh = SourceOf(mesh);
+        string assetPath = mesh != null ? AssetDatabase.GetAssetPath(mesh) : null;
+        return !string.IsNullOrWhiteSpace(assetPath) && AssetDatabase.LoadMainAssetAtPath(assetPath) is NativeMeshPayloadAsset;
+    }
+
+    /// <summary>
+    /// The original model an installed version's mesh stands for on this avatar, among the models the version was installed
+    /// on (<paramref name="installedOn"/>): the payload's own source when it is one of them, else the one of the same file
+    /// name, else the first. One payload serves every original with the same mesh, so its recorded source can be another
+    /// original that is also imported (Novabeast V1.0's file under a V1.2 avatar).
+    /// </summary>
+    internal static string InstalledOriginal(Mesh mesh, IReadOnlyList<string> installedOn)
+    {
+        mesh = SourceOf(mesh);
+        var payload = mesh != null ? AssetDatabase.LoadMainAssetAtPath(AssetDatabase.GetAssetPath(mesh)) as NativeMeshPayloadAsset : null;
+        string source = MCBUtils.ToUnityPath(payload?.sourceFbxPath ?? "");
+        return installedOn.FirstOrDefault(p => string.Equals(p, source, StringComparison.OrdinalIgnoreCase))
+            ?? installedOn.FirstOrDefault(p => string.Equals(System.IO.Path.GetFileName(p), System.IO.Path.GetFileName(source), StringComparison.OrdinalIgnoreCase))
+            ?? installedOn[0];
+    }
+
     // Where each payload's source model was found when it is not at the creator's path (null: nowhere), per session: the
     // lookup runs on every detection and refresh. A miss holds only until a model file is imported, moved or deleted, a
     // hit only while that file keeps the source's content; what was not found is said once.

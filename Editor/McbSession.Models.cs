@@ -58,9 +58,16 @@ public sealed partial class McbSession
 
         if (root != null)
         {
+            // An installed version's meshes stand for the originals it was installed on: a payload shared by several
+            // originals names whichever built it first (Novabeast V1.0 under a V1.2 avatar when both are imported).
+            var installedOn = customBaseTarget.appliedCustomBaseAssetId > 0
+                ? customBaseTarget.versionOriginalModels.Where(m => m != null).Select(m => AssetDatabase.GetAssetPath(m).Replace("\\", "/")).ToList()
+                : new List<string>();
             foreach (var smr in MeshFinder.GetAllSkinnedMeshRenderers(root))
             {
-                string path = AvatarSceneMeshProvenanceService.ModelPathOf(smr != null ? smr.sharedMesh : null);
+                string path = installedOn.Count > 0 && AvatarSceneMeshProvenanceService.IsVersionPayload(smr != null ? smr.sharedMesh : null)
+                    ? AvatarSceneMeshProvenanceService.InstalledOriginal(smr.sharedMesh, installedOn)
+                    : AvatarSceneMeshProvenanceService.ModelPathOf(smr != null ? smr.sharedMesh : null);
                 if (path == null) continue;
                 TryAddPath(path);
                 path = path.Replace("\\", "/");

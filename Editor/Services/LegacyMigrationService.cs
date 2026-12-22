@@ -415,6 +415,7 @@ public static class LegacyMigrationService
                 + ", which " + match.legacyRelease.label + " does not list. Migrating the rest would leave a half-converted avatar: "
                 + "ask the creator to add " + (unknown.Select(u => u.model).Distinct().Count() == 1 ? "that model" : "those models") + " to the release.");
 
+        bool hadFaceTracking = Orbiters.Toolkit.Editor.VRChat.FaceTrackingSetups.Find(avatar).Count > 0;
         Undo.IncrementCurrentGroup();
         int group = Undo.GetCurrentGroup();
         Undo.SetCurrentGroupName("Migrate " + match.legacyRelease.label + " to MCB");
@@ -494,6 +495,8 @@ public static class LegacyMigrationService
         // Copies an earlier migration of this avatar made are used again: what the person changed in them since stays.
         var earlier = owners.SelectMany(o => o.legacyOriginal?.assets ?? new List<LegacyAssetSwap>()).Where(s => s != null && s.original != null && s.copy != null).ToList();
         var assets = CleanDescriptor(avatar, cleanup, match.legacyRelease.label, earlier, record.assets);
+        // The release's face tracking went with its setup: said once a version is on (FaceTrackingCard).
+        record.faceTrackingTakenOut = hadFaceTracking && Orbiters.Toolkit.Editor.VRChat.FaceTrackingSetups.Find(avatar).Count == 0;
         foreach (var owner in owners)
         {
             Undo.RecordObject(owner, "Remember " + match.legacyRelease.label);
@@ -501,7 +504,7 @@ public static class LegacyMigrationService
                 hasAvatarState = record.hasAvatarState, originalAvatar = record.originalAvatar,
                 animatorAvatar = record.animatorAvatar, animatorController = record.animatorController,
                 animationLayers = record.animationLayers, expressionParameters = record.expressionParameters, expressionsMenu = record.expressionsMenu,
-                objects = record.objects.ToList(), assets = record.assets.ToList(), baseModels = (owner.baseFbxFiles ?? new List<GameObject>()).Where(m => m != null).ToList() };
+                objects = record.objects.ToList(), assets = record.assets.ToList(), faceTrackingTakenOut = record.faceTrackingTakenOut, baseModels = (owner.baseFbxFiles ?? new List<GameObject>()).Where(m => m != null).ToList() };
             EditorUtility.SetDirty(owner);
         }
         PointBaseModelsAtOriginal(avatar, legacyPaths, original);
@@ -510,7 +513,7 @@ public static class LegacyMigrationService
         AvatarAssetDiscoveryService.InvalidateDiscoveryCache();
         Lookups.Clear();
         return new { release = match.legacyRelease.label, original = originalPath, renderers = plans.Select(p => AnimationUtility.CalculateTransformPath(p.renderer.transform, avatar)).ToArray(),
-            unmatched, removedObjects, assets };
+            unmatched, removedObjects, assets, faceTrackingTakenOut = record.faceTrackingTakenOut };
     }
 
     /// <summary>

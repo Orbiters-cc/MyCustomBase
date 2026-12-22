@@ -119,8 +119,8 @@ public partial class AssetGalleryModule
         var title = CreateLabel(match.legacyRelease.label + " detected", 12, FontStyle.Bold, new Color(0.88f, 0.88f, 0.88f));
         title.AddToClassList("mcb-legacy-notice__title");
         notice.Add(title);
-        var text = CreateLabel("This avatar was made with " + match.legacyRelease.label + ", released before MCB. Installing a "
-            + match.assetName + " version migrates it automatically, or you can migrate now: the old setup is switched off (your FX controller, parameters and "
+        var text = CreateLabel("This avatar was made with " + match.legacyRelease.label + ", released before MCB. Migrate it to install "
+            + match.assetName + " versions: the old setup is switched off (your FX controller, parameters and "
             + "menus are copied first). Going back to the original base brings " + match.legacyRelease.label + " back as it is now.",
             11, FontStyle.Normal, new Color(0.72f, 0.72f, 0.72f));
         text.AddToClassList("mcb-legacy-notice__text");

@@ -103,5 +103,32 @@ public class AvatarSceneMeshProvenanceTests
             AssetDatabase.DeleteAsset(TestFolder);
         }
     }
+
+    // One payload serves every original with the same mesh and names whichever built it first: an avatar the version was
+    // installed on from Novabeast V1.2 asked the server for V1.0's model too, matched nothing and lost its asset.
+    [Test]
+    public void AnInstalledPayloadStandsForTheOriginalItWasInstalledOn()
+    {
+        if (!AssetDatabase.IsValidFolder(TestFolder)) AssetDatabase.CreateFolder("Assets", "__MCBSceneMeshProvenanceTests");
+        var payload = ScriptableObject.CreateInstance<NativeMeshPayloadAsset>();
+        payload.sourceFbxPath = "Assets/Base_V1_0/FBX/Base.fbx";
+        AssetDatabase.CreateAsset(payload, TestFolder + "/payload.asset");
+        var applied = new Mesh { name = "Body" };
+        AssetDatabase.AddObjectToAsset(applied, payload);
+        var plain = new Mesh { name = "Plain" };
+        AssetDatabase.CreateAsset(plain, MeshPath);
+        try
+        {
+            Assert.That(AvatarSceneMeshProvenanceService.IsVersionPayload(applied), Is.True);
+            Assert.That(AvatarSceneMeshProvenanceService.IsVersionPayload(plain), Is.False);
+            Assert.That(AvatarSceneMeshProvenanceService.InstalledOriginal(applied, new[] { "Assets/Base_V1_2/FBX/Base.fbx" }),
+                Is.EqualTo("Assets/Base_V1_2/FBX/Base.fbx"), "the original it was installed on, not the payload's first source");
+            Assert.That(AvatarSceneMeshProvenanceService.InstalledOriginal(applied, new[] { "Assets/Other/Tail.fbx", "Assets/Base_V1_2/FBX/base.FBX" }),
+                Is.EqualTo("Assets/Base_V1_2/FBX/base.FBX"), "the installed original of the same file name");
+            Assert.That(AvatarSceneMeshProvenanceService.InstalledOriginal(applied, new[] { "Assets/Other/Tail.fbx", "Assets/Base_V1_0/FBX/Base.fbx" }),
+                Is.EqualTo("Assets/Base_V1_0/FBX/Base.fbx"), "its own source when the version was installed on it");
+        }
+        finally { AssetDatabase.DeleteAsset(TestFolder); }
+    }
 }
 #endif

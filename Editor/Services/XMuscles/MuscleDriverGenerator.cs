@@ -214,7 +214,7 @@ internal static class MuscleDriverGenerator
             aim.WorldUp = VRCConstraintBase.WorldUpType.ObjectRotationUp;
             aim.WorldUpTransform = receiverBone;
             aim.WorldUpVector = Quaternion.Inverse(receiverBone.rotation) * aimBone.rotation * Vector3.right;
-            aim.Sources.Add(new VRCConstraintSource(target.transform, 1f));
+            aim.Sources.Add(new VRCConstraintSource(target.transform, 1f, Vector3.zero, Vector3.zero));
             aim.RotationAtRest = pivot.transform.localEulerAngles;
             aim.Locked = true;
             aim.IsActive = true;

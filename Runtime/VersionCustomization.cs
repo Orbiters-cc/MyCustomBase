@@ -245,6 +245,9 @@ public sealed class RendererLayoutConfiguration
     public List<LegacyObjectState> objects = new List<LegacyObjectState>();
     public List<LegacyAssetSwap> assets = new List<LegacyAssetSwap>();
     public List<GameObject> baseModels = new List<GameObject>();
+    // The migration took out the release's face tracking (a setup in its own controllers): MCB offers to set face
+    // tracking up for the new body once a version is on.
+    public bool faceTrackingTakenOut;
 }
 // The user's modes per asset. Options the user has seen keep their choice; newer options start with their default.
 [Serializable] public sealed class ModeChoice { public int assetId; public List<string> enabled = new List<string>(); public List<string> known = new List<string>(); }

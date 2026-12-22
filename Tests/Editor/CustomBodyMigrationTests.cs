@@ -90,6 +90,53 @@ public class CustomBodyMigrationTests
         Assert.That(LegacyMigrationService.PlanApply(McbSession.Detached(owner), 7, _ => Assert.Fail()).MoveNext(), Is.False);
     }
 
+    // A release whose own FX moved the face with tracked values: the migration takes that out with the rest of its setup and
+    // says so on the record (MCB's face tracking card offers to set face tracking up for the new body); a release that
+    // leaves the face tracking alone records nothing, and going back clears it.
+    [Test] public void MigrationRecordsFaceTrackingItTookOutWithTheReleaseSetup()
+    {
+        Create();
+        var values = new[] { "v2/JawOpen", "v2/MouthSmileLeft", "v2/EyeLeftX" };
+        var fx = UnityEditor.Animations.AnimatorController.CreateAnimatorControllerAtPath(Folder + "/FX.controller");
+        foreach (string value in values) fx.AddParameter(value, AnimatorControllerParameterType.Float);
+        fx.AddLayer("Face Tracking");
+        var layer = fx.layers.Last();
+        var tree = new UnityEditor.Animations.BlendTree { name = "Tracked", blendType = UnityEditor.Animations.BlendTreeType.Direct, hideFlags = HideFlags.HideInHierarchy };
+        AssetDatabase.AddObjectToAsset(tree, fx);
+        tree.children = values.Select(v => new UnityEditor.Animations.ChildMotion { directBlendParameter = v, timeScale = 1, motion = new AnimationClip() }).ToArray();
+        layer.stateMachine.AddState("Tracked").motion = tree;
+        var parameters = ScriptableObject.CreateInstance<VRC.SDK3.Avatars.ScriptableObjects.VRCExpressionParameters>();
+        parameters.parameters = values.Select(v => new VRC.SDK3.Avatars.ScriptableObjects.VRCExpressionParameters.Parameter { name = v, valueType = VRC.SDK3.Avatars.ScriptableObjects.VRCExpressionParameters.ValueType.Float }).ToArray();
+        AssetDatabase.CreateAsset(parameters, Folder + "/Parameters.asset");
+        var descriptor = avatar.GetComponent<VRCAvatarDescriptor>();
+        descriptor.customizeAnimationLayers = true; descriptor.customExpressions = true; descriptor.expressionParameters = parameters;
+        descriptor.baseAnimationLayers = new[] { new VRCAvatarDescriptor.CustomAnimLayer { type = VRCAvatarDescriptor.AnimLayerType.FX, animatorController = fx } };
+        Assert.That(Orbiters.Toolkit.Editor.VRChat.FaceTrackingSetups.Find(avatar.transform), Is.Not.Empty, "the avatar's own FX is a face tracking setup");
+        var matches = Matches();
+        matches[0].legacyRelease.cleanup = new LegacyMigrationService.Cleanup { layers = new List<string> { "Face Tracking" }, parameters = values.ToList() };
+        bool hadFolder = AssetDatabase.IsValidFolder(LegacyMigrationService.MigratedFolder);
+        var before = new HashSet<string>(hadFolder ? AssetDatabase.GetSubFolders(LegacyMigrationService.MigratedFolder) : new string[0]);
+        try
+        {
+            LegacyMigrationService.Migrate(avatar.transform, matches, original);
+            Assert.That(Orbiters.Toolkit.Editor.VRChat.FaceTrackingSetups.Find(avatar.transform), Is.Empty);
+            Assert.That(avatar.GetComponent<MyCustomBase>().legacyOriginal.faceTrackingTakenOut, Is.True);
+            LegacyMigrationService.RestoreOriginal(avatar.transform);
+            Assert.That(avatar.GetComponent<MyCustomBase>().legacyOriginal?.faceTrackingTakenOut ?? false, Is.False);
+            Assert.That(Orbiters.Toolkit.Editor.VRChat.FaceTrackingSetups.Find(avatar.transform), Is.Not.Empty, "going back brings the release's face tracking back");
+            // A release whose cleanup leaves the face tracking alone.
+            matches[0].legacyRelease.cleanup = new LegacyMigrationService.Cleanup();
+            LegacyMigrationService.Migrate(avatar.transform, matches, original);
+            Assert.That(avatar.GetComponent<MyCustomBase>().legacyOriginal.faceTrackingTakenOut, Is.False);
+        }
+        finally
+        {
+            if (AssetDatabase.IsValidFolder(LegacyMigrationService.MigratedFolder))
+                foreach (string made in AssetDatabase.GetSubFolders(LegacyMigrationService.MigratedFolder).Where(f => !before.Contains(f))) AssetDatabase.DeleteAsset(made);
+            if (!hadFolder && AssetDatabase.IsValidFolder(LegacyMigrationService.MigratedFolder)) AssetDatabase.DeleteAsset(LegacyMigrationService.MigratedFolder);
+        }
+    }
+
     [Test] public void UnsavedCustomMeshCannotReachDirectInstall()
     {
         Create(); var unsaved = new Mesh();

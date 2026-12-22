@@ -80,7 +80,7 @@ public static class TwistBoneService
         constraint.UpAxis = twist.InverseTransformDirection(direction).normalized;
         constraint.WorldUp = VRCConstraintBase.WorldUpType.ObjectUp;
         constraint.WorldUpTransform = helper;
-        constraint.Sources.Add(new VRCConstraintSource(target.Aim, 1));
+        constraint.Sources.Add(new VRCConstraintSource(target.Aim, 1, Vector3.zero, Vector3.zero));
         constraint.GlobalWeight = 1;
         constraint.AffectsRotationX = constraint.AffectsRotationY = constraint.AffectsRotationZ = true;
         constraint.Locked = constraint.IsActive = true;

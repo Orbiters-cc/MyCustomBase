@@ -1,5 +1,13 @@
 # My Custom Base (MCB) by Enzo
 
+## 1.15.8 — 2026-12-22
+
+- MCB compiles again with VRChat SDK 3.7.0, its oldest supported one (two VRC constraint sources gave their offsets only from 3.7.x on).
+- **Clothing and props keep their toggles in uploads optimized by My Avatar.** The version's build step ran before VRCFury and the build never took in the FX VRCFury made after it, so My Avatar's Big optimization renamed the objects without the toggles (everything toggled on in game stayed hidden). Needs Orbiters Toolkit 0.5.29, which takes in controllers added after the build's copies were made.
+- **Face tracking comes back after migrating an older release.** When migrating a release made before MCB (Ultinova V1) takes its face tracking out with the rest of its setup, installing a version then shows the same "Face tracking" warning as a setup made for another body: it says the face tracking came out with the release's setup and offers **Set up face tracking**, which adds VRChat face tracking made for this body through My Avatar in one Undo step; it uses none of the avatar's parameter memory. Without My Avatar, the warning says to install it. Going back to the original base clears it.
+- **An avatar keeps its asset when several originals share a version.** With Novabeast V1.0 and V1.2 both imported, an avatar that installed Ultinova from V1.2 no longer loses Ultinova in the gallery: an installed version's meshes stand for the original they were installed on, not the first original that built them.
+- The legacy release notice no longer says installing migrates automatically when the gallery can't offer a version yet: it asks to migrate first.
+
 ## 1.15.7 — 2026-12-17
 
 - **Lip sync and blinking keep working on the new body.** When a version's face names its visemes differently (Rexouium 1.7's `Viseme_AA`, Ultirex V5's `AA_V_AA`), installing it points the avatar's visemes, jaw flap and eyelids at the version's own shapes, so VRCFury's Blendshape Optimizer no longer removes them. Going back restores the avatar's own exactly; Undo and Redo do too.
