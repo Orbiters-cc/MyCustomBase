@@ -1,5 +1,11 @@
 # My Custom Base (MCB) by Enzo
 
+## 1.15.9 — 2026-12-23
+
+- The **Dev Environment** switch in Advanced Settings says that it is for development only: the tools then talk to a server on your computer instead of Orbiters.
+- A creator whose profile picture is gone no longer puts a warning in the Console: the picture is left out, as before.
+- Diagnostics are sent from Warning up. Needs Orbiters Toolkit 0.5.31.
+
 ## 1.15.8 — 2026-12-22
 
 - MCB compiles again with VRChat SDK 3.7.0, its oldest supported one (two VRC constraint sources gave their offsets only from 3.7.x on).

@@ -252,5 +252,60 @@ public sealed class McbHttpTests
         }
         finally { MCBConnectivityMonitor.ClearRequestWarning(key); }
     }
+
+    [UnityTest]
+    public IEnumerator ACreatorsPictureThatIsGoneIsNotReported()
+    {
+        const int userId = 987654322;
+        var warned = new System.Collections.Generic.List<string>();
+        Action<string, string, UnityEngine.LogType> listen = (message, stack, type) => { if (type != UnityEngine.LogType.Log) warned.Add(message); };
+        int level = MCBLogger.IssueMinLevel;
+        MCBLogger.IssueMinLevel = 2;
+        MCBLogger.IssueLogged += listen;
+        try
+        {
+            using (var server = new Server(context => { context.Response.StatusCode = 404; return Task.CompletedTask; }))
+            {
+                UserService.UpdateUserInfo(userId, "Someone", server.Root + "gone.png");
+                double end = UnityEditor.EditorApplication.timeSinceStartup + 20;
+                while (server.Requests.IsEmpty && UnityEditor.EditorApplication.timeSinceStartup < end) yield return null;
+                Assert.That(server.Requests.IsEmpty, Is.False, "asked for");
+                for (int i = 0; i < 60; i++) yield return null;
+                double settle = UnityEditor.EditorApplication.timeSinceStartup + 1.5;
+                while (UnityEditor.EditorApplication.timeSinceStartup < settle) yield return null;
+                Assert.That(warned, Is.Empty);
+                Assert.That(UserService.HasAvatarWarning(userId), Is.False);
+                Assert.That(UserService.GetUserInfo(userId).username, Is.EqualTo("Someone"));
+            }
+        }
+        finally
+        {
+            MCBLogger.IssueLogged -= listen;
+            MCBLogger.IssueMinLevel = level;
+            UserService.ClearUserCache(userId);
+        }
+    }
+
+    // A creator's picture that is gone from its address is a person without a picture: their name shows, and nothing is
+    // warned of or reported (production reports, 2026-12). Any other failure still is.
+    [Test]
+    public void AMissingProfilePictureIsNoWarning()
+    {
+        const string key = "mcb-http-test-picture";
+        foreach (var scope in new[] { MCBRequestPolicy.ExternalResource("Picture", key, "Test"), MCBRequestPolicy.BackendResource("Picture", key, "Test") })
+        {
+            scope.mayBeMissing = true;
+            try
+            {
+                MCBConnectivityMonitor.ReportAnswer("https://example.invalid/me.png", 404, "Not Found", scope);
+                Assert.That(MCBConnectivityMonitor.HasRequestWarning(key), Is.False);
+                MCBConnectivityMonitor.ReportAnswer("https://example.invalid/me.png", 500, "Internal Server Error", scope);
+                Assert.That(MCBConnectivityMonitor.HasRequestWarning(key), Is.True);
+                MCBConnectivityMonitor.ReportAnswer("https://example.invalid/me.png", 404, "Not Found", scope);
+                Assert.That(MCBConnectivityMonitor.HasRequestWarning(key), Is.False, "an answer: what was wrong is over");
+            }
+            finally { MCBConnectivityMonitor.ClearRequestWarning(key); }
+        }
+    }
 }
 #endif

@@ -157,6 +157,8 @@ public class AdvancedModeModule
                     editor.CheckAuthentication(); // Refresh auth token for the selected environment
                 }
 
+                EditorGUILayout.HelpBox(OrbitersEnvironment.DevelopmentWarning, MessageType.Warning);
+
                 bool currentDevModeWarning = MCBEditor.IsDevModeWarningEnabled;
                 bool newDevModeWarning = EditorGUILayout.Toggle("enable dev mode warning", currentDevModeWarning);
                 if (newDevModeWarning != currentDevModeWarning)
@@ -277,8 +279,8 @@ public class AdvancedModeModule
                     EditorIssueReporter.RefreshListener();
                 }
 
-                int currentMin = EditorIssueReporter.MinSeverityLevel; // 1..4
-                int newMin = EditorGUILayout.IntSlider(new GUIContent("Min error severity", "1=Info, 2=Warning, 3=Error, 4=Exception"), currentMin, 1, 4);
+                int currentMin = EditorIssueReporter.MinSeverityLevel; // 2..4
+                int newMin = EditorGUILayout.IntSlider(new GUIContent("Min error severity", "The least severe entry sent on its own: 2=Warning, 3=Error, 4=Exception. Info entries only go along with a report."), currentMin, 2, 4);
                 // Severity chips visualization
                 DrawSeverityChips(newMin);
                 

@@ -181,6 +181,7 @@ public class UserService
                 $"Download user avatar for {uploaderId}",
                 GetAvatarWarningKey(uploaderId),
                 "Profile picture unavailable");
+            policy.mayBeMissing = true;
             Texture2D texture;
             try
             {
@@ -193,6 +194,12 @@ public class UserService
             catch (Exception ex) when (ex is OrbitersHttpException || ex is UriFormatException || ex is ArgumentException)
             {
                 failedAvatarDownloads.Add(uploaderId);
+                // The person's picture is gone from where it was (changed since): their name shows without one, nothing to warn of.
+                if (ex is OrbitersHttpException { StatusCode: 404 })
+                {
+                    MCBLogger.Log($"[MCB] User {uploaderId} has no picture at its address any more.");
+                    return;
+                }
                 MCBLogger.LogWarning($"[MCB] Failed to download avatar for user {uploaderId}: {ex.Message} (url: {NetworkService.SanitizeUrlForLogs(avatarUrl)})");
                 return;
             }

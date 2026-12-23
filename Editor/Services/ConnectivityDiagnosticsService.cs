@@ -67,6 +67,8 @@ public sealed class MCBRequestPolicy
     public MCBRequestFailureScope failureScope;
     public string warningKey;
     public string warningTitle;
+    /// <summary>A 404 is an answer like any other: what was asked for is optional (a profile picture its owner removed).</summary>
+    public bool mayBeMissing;
 
     public static MCBRequestPolicy Backend(string context)
     {
@@ -545,6 +547,11 @@ public static partial class MCBConnectivityMonitor
             if (answered)
             {
                 MarkServerReachable();
+                if (code == 404 && policy.mayBeMissing)
+                {
+                    ClearRequestWarning(BuildWarningKey(policy, requestUrl));
+                    return;
+                }
                 ReportRequestWarning(policy, requestUrl, code, error);
                 return;
             }
@@ -553,7 +560,7 @@ public static partial class MCBConnectivityMonitor
             return;
         }
 
-        if (success)
+        if (success || (code == 404 && policy.mayBeMissing))
         {
             ClearRequestWarning(BuildWarningKey(policy, requestUrl));
             return;

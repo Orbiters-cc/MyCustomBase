@@ -47,7 +47,7 @@ public static class EditorIssueReporter
         set => Reporter.ShareIssueLogs = value;
     }
 
-    /// <summary>1 Info, 2 Warning, 3 Error, 4 Exception.</summary>
+    /// <summary>2 Warning, 3 Error, 4 Exception.</summary>
     public static int MinSeverityLevel
     {
         get => Reporter.MinSeverityLevel;
