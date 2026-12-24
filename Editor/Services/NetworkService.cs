@@ -380,7 +380,9 @@ public class NetworkService
                 if (!retry || attempt >= DownloadAttempts)
                 {
                     if (!answered) ReportUnreachable(url, "Download bytes", error);
-                    MCBLogger.LogError($"[NetworkService] {error} url = {SanitizeUrlForLogs(url)}");
+                    // The server knows the project's model and no version is made for it: the caller shows it, nothing broke.
+                    if (result.StatusCode == 400 && error.Contains("match with any supported version")) MCBLogger.Log($"[NetworkService] {error}");
+                    else MCBLogger.LogError($"[NetworkService] {error} url = {SanitizeUrlForLogs(url)}");
                     return (false, null, error);
                 }
                 MCBLogger.LogWarning($"[NetworkService] Download attempt {attempt} failed: {error} Retrying, url = {SanitizeUrlForLogs(url)}");

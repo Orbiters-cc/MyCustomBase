@@ -181,7 +181,7 @@ public static class LegacyMigrationService
         if (originals.Count == 0)
             throw new InvalidOperationException("MCB is missing the information about this base's original model. Nothing was changed. Open the asset gallery again (it refreshes this) and install again.");
         originalPath = PickOriginal(avatar, originals, Array.Empty<string>());
-        if (originalPath == null) throw new InvalidOperationException(MissingOriginalMessage(originals));
+        if (originalPath == null) throw new AvatarProblemException(MissingOriginalMessage(originals));
         var original = AssetDatabase.LoadAssetAtPath<GameObject>(originalPath);
         var paths = original.GetComponentsInChildren<SkinnedMeshRenderer>(true)
             .Select(r => AnimationUtility.CalculateTransformPath(r.transform, original.transform)).ToArray();
@@ -366,7 +366,7 @@ public static class LegacyMigrationService
         var legacyPaths = new HashSet<string>(matches.Select(m => m.legacyModelPath), StringComparer.OrdinalIgnoreCase);
         var originals = matches.SelectMany(m => m.originals).Where(o => o?.hash != null).GroupBy(o => o.hash.ToLowerInvariant()).Select(g => g.First()).ToList();
         var cleanup = match.legacyRelease.cleanup ?? new Cleanup();
-        string originalPath = PickOriginal(avatar, originals, legacyPaths) ?? throw new InvalidOperationException(MissingOriginalMessage(originals));
+        string originalPath = PickOriginal(avatar, originals, legacyPaths) ?? throw new AvatarProblemException(MissingOriginalMessage(originals));
         var original = AssetDatabase.LoadAssetAtPath<GameObject>(originalPath)
             ?? throw new InvalidOperationException("The base's original model at '" + originalPath + "' does not load in Unity. Nothing was changed. Reimport it and try again.");
         return Migrate(avatar, matches, original);

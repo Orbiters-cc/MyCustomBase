@@ -16,7 +16,8 @@ using Orbiters.Toolkit.Editor.VRChat.Build;
 ///   refuses to build such an avatar.
 /// </summary>
 /// <summary>
-/// Something on the person's avatar that they change themselves (its rig), not a fault of MCB: said to them in words and
+/// Something on the person's avatar or in their project that they change themselves (its rig, the base's original model that
+/// is missing), not a fault of MCB: said to them in words and
 /// recorded as an event, never sent as an error report.
 /// </summary>
 internal sealed class AvatarProblemException : InvalidOperationException
