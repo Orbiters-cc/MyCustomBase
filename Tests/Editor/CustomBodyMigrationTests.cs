@@ -77,7 +77,7 @@ public class CustomBodyMigrationTests
     [Test] public void MissingOriginalStopsBeforeDirectApplyWithAcceptedFilename()
     {
         Create(); bool applied = false;
-        var e = Assert.Throws<InvalidOperationException>(() => {
+        var e = Assert.Throws<AvatarProblemException>(() => {
             LegacyMigrationService.PlanCustomBody(avatar.transform, 7, new[] { new ModelFileData { path = "Assets/RequiredOriginal.fbx", hash = new string('0', 64) } }, new LegacyMigrationService.Match[0]);
             applied = true;
         });

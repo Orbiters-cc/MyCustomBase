@@ -1,5 +1,9 @@
 # My Custom Base (MCB) by Enzo
 
+## 1.15.10 — 2026-12-24
+
+- When the base's original model is missing from the project, or no version exists for it, MCB says so in its window as before and no longer sends it as an error report.
+
 ## 1.15.9 — 2026-12-23
 
 - The **Dev Environment** switch in Advanced Settings says that it is for development only: the tools then talk to a server on your computer instead of Orbiters.

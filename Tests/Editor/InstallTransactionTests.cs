@@ -139,7 +139,7 @@ public class InstallTransactionTests
         try
         {
             var watch = System.Diagnostics.Stopwatch.StartNew();
-            var error = Assert.Throws<InvalidOperationException>(() => LegacyMigrationService.PlanCustomBody(avatar.transform, 7,
+            var error = Assert.Throws<AvatarProblemException>(() => LegacyMigrationService.PlanCustomBody(avatar.transform, 7,
                 new[] { new ModelFileData { path = "Assets/Base/RexouiumOriginal.fbx", hash = new string('0', 64) } }, new LegacyMigrationService.Match[0]));
             Assert.That(watch.ElapsedMilliseconds, Is.LessThan(2000));
             Assert.That(error.Message, Does.Contain("RexouiumOriginal.fbx").And.Contain("Nothing was changed"));
