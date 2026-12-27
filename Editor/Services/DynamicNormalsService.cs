@@ -90,6 +90,46 @@ public class DynamicNormalsService
         return flagged != null ? new List<MeshBlendshapeSelection> { flagged } : new List<MeshBlendshapeSelection>();
     }
 
+    // Of a mesh's vertices, the share whose normal a blendshape turns without moving them, from which its normals are wrong.
+    private const float StrayNormals = .25f;
+
+    /// <summary>
+    /// The creator's selection for a version's build, with the blendshapes the version's own animations move on the same
+    /// meshes whose normals the payload would ship as the model has them, plainly wrong: they turn the normals of large areas
+    /// that don't move. A flex split in a left and a right half after the selection was made stays out of it (Ultirex V5's
+    /// "lats flexing left": jagged grey patches on the chest). Other shapes ship without normals and shade as the body does.
+    /// </summary>
+    internal static List<MeshBlendshapeSelection> WithAnimated(IReadOnlyList<MeshBlendshapeSelection> selections, GameObject logic, GameObject model,
+        IEnumerable<ModelFileSmrPathData> smrPaths)
+    {
+        var result = (selections ?? new List<MeshBlendshapeSelection>()).Select(s => new MeshBlendshapeSelection { mesh = s.mesh, names = s.names.ToList() }).ToList();
+        if (result.All(s => s.names.Count == 0) || logic == null || model == null) return result;
+        var animated = DrivenBlendShapes.Animated(logic.transform);
+        foreach (var selection in result.Where(s => s.names.Count > 0))
+        {
+            string path = smrPaths?.FirstOrDefault(m => m != null && m.avatarPath == selection.mesh)?.fbxMeshPath ?? selection.mesh;
+            var mesh = AvatarPaths.Renderer(model.transform, path)?.sharedMesh;
+            if (mesh == null) continue;
+            var added = animated[selection.mesh.Substring(selection.mesh.LastIndexOf('/') + 1)]
+                .Where(name => !selection.names.Contains(name) && NativeMeshPayloadService.WritesOwnNormals(mesh, name, true) && TurnsStillNormals(mesh, mesh.GetBlendShapeIndex(name))).OrderBy(name => name, System.StringComparer.Ordinal).ToList();
+            if (added.Count == 0) continue;
+            selection.names.AddRange(added);
+            MCBLogger.Log($"[DynamicNormals] {added.Count} more blendshapes of {selection.mesh} get their normals recalculated: the version's animations move them and their own normals are wrong ({string.Join(", ", added)}).");
+        }
+        return result;
+    }
+
+    private static bool TurnsStillNormals(Mesh mesh, int shape)
+    {
+        if (shape < 0) return false;
+        var vertices = new Vector3[mesh.vertexCount]; var normals = new Vector3[mesh.vertexCount]; var tangents = new Vector3[mesh.vertexCount];
+        mesh.GetBlendShapeFrameVertices(shape, mesh.GetBlendShapeFrameCount(shape) - 1, vertices, normals, tangents);
+        int stray = 0;
+        for (int i = 0; i < vertices.Length; i++)
+            if (vertices[i].sqrMagnitude < 1e-12f && normals[i].sqrMagnitude > 1e-6f) stray++;
+        return stray > vertices.Length * StrayNormals;
+    }
+
     private Dictionary<string, Vector3> LegSeparation(SkinnedMeshRenderer renderer) => LegSeparation(editor.customBaseTarget, renderer);
 
     /// <summary>

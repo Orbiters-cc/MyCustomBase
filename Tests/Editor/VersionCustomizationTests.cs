@@ -601,6 +601,41 @@ public class VersionCustomizationTests
         }
         finally { McbBuildSteps.ShowFailures = shown; }
     }
+
+    // Ultirex V5 on Rexouium 1.7: its toes rest as the 1.7's, its toe animations were written for the 1.6's, rolled 180°.
+    [Test] public void AnimationsOfTheModelAVersionWasMadeOnAreTurnedOnAnotherOriginal()
+    {
+        var root = Own(new GameObject("Turned toes")).transform; var ankle = Child(root, "Ankle"); var toe = Child(ankle, "Toe"); var tail = Child(root, "Tail");
+        var bones = new List<Transform> { ankle, toe, tail }; var still = Quaternion.identity; var rolled = Quaternion.Euler(0, 180, 0); var tailBefore = Quaternion.Euler(60, 0, 0);
+        var madeOn = new Dictionary<string, (Quaternion parent, Quaternion bone)> { ["Ankle"] = (still, still), ["Toe"] = (still, rolled), ["Tail"] = (still, tailBefore) };
+        var other = new Dictionary<string, (Quaternion parent, Quaternion bone)> { ["Ankle"] = (still, still), ["Toe"] = (still, still), ["Tail"] = (still, tailBefore) };
+
+        // The tail rests the same on both originals: turned once already, for the avatar's own.
+        var frames = VersionCustomizationBuild.VersionFrames(madeOn, other, root, bones);
+        Assert.That(frames.Keys, Is.EquivalentTo(new[] { toe }));
+        var curl = Quaternion.AngleAxis(30f, Vector3.right);
+        Assert.That(Quaternion.Angle(frames[toe].Convert(rolled * curl), Quaternion.Inverse(curl)), Is.LessThan(.1f), "the same curl in the avatar's space");
+        Assert.That(VersionCustomizationBuild.VersionFrames(madeOn, madeOn, root, bones), Is.Empty, "on the original it was made on");
+    }
+
+    [Test] public void ABuiltVersionRecalculatesTheNormalsOfTheHalvesItsAnimationsMove()
+    {
+        const int count = 40; var vertices = new Vector3[count]; for (int i = 0; i < count; i++) vertices[i] = new Vector3(i, i % 2, 0);
+        var mesh = Own(new Mesh { vertices = vertices, normals = Enumerable.Repeat(Vector3.up, count).ToArray(), triangles = new[] { 0, 1, 2 } });
+        var moved = new Vector3[count]; moved[0] = Vector3.up; var stray = Enumerable.Repeat(Vector3.right, count).ToArray(); var own = new Vector3[count]; own[0] = Vector3.right;
+        mesh.AddBlendShapeFrame("lats flex", 100, moved, own, null); mesh.AddBlendShapeFrame("lats flex left", 100, moved, stray, null);
+        mesh.AddBlendShapeFrame("smile", 100, moved, stray, null); mesh.AddBlendShapeFrame("unused flex right", 100, moved, stray, null);
+        var model = Own(new GameObject("Version model")); Child(model.transform, "Body").gameObject.AddComponent<SkinnedMeshRenderer>().sharedMesh = mesh;
+        var clip = Own(new AnimationClip()); foreach (string shape in new[] { "lats flex left", "smile" }) clip.SetCurve("Body", typeof(SkinnedMeshRenderer), "blendShape." + shape, AnimationCurve.Constant(0, 1, 100));
+        var controller = Own(new UnityEditor.Animations.AnimatorController()); controller.AddLayer("Flex"); controller.AddMotion(clip);
+        var logic = Own(new GameObject("mcb logic")); logic.AddComponent<Animator>().runtimeAnimatorController = controller;
+        var chosen = new List<MeshBlendshapeSelection> { new MeshBlendshapeSelection { mesh = "Body", names = new List<string> { "lats flex" } } };
+
+        // "smile" ships without normals, whatever the model gives it: it shades as the body does.
+        Assert.That(DynamicNormalsService.WithAnimated(chosen, logic, model, null).Single().names, Is.EqualTo(new[] { "lats flex", "lats flex left" }));
+        Assert.That(chosen[0].names, Is.EqualTo(new[] { "lats flex" }), "the creator's own selection stays");
+        Assert.That(DynamicNormalsService.WithAnimated(null, logic, model, null), Is.Empty, "a version without recalculated normals keeps its own");
+    }
     private static void Lock(GameObject avatar) => throw new InvalidOperationException("The controller is read-only.");
 
     private Mesh MakeMesh() => Own(new Mesh { vertices = new Vector3[3], triangles = new[] { 0, 1, 2 } });

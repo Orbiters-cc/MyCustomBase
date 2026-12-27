@@ -207,6 +207,11 @@ that recalculate their normals. The searchable picker is the one ReFit uses.
 add to the explicit selection. Shapes such as `ulti female` or `belly suck` can be
 selected without naming rules. Missing selected shapes fail validation.
 
+When a version with selected shapes is built, MCB also adds the flex and muscle shapes
+its logic's animations move on the same meshes whose own normals are plainly wrong: they turn the
+normals of more than a quarter of the mesh without moving it. The Console names them;
+the selection itself does not change.
+
 ## Twisting bones
 
 Select **Set twisting bones** to open the custom model as a ghost with its skeleton.

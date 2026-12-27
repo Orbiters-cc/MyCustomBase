@@ -74,6 +74,10 @@ internal static class DrivenBlendShapes
         return result;
     }
 
+    /// <summary>The blendshapes the animations under <paramref name="root"/> move, by the name of the renderer holding them.</summary>
+    internal static ILookup<string, string> Animated(Transform root) =>
+        Bound(root).SelectMany(r => r.Value.Keys.Select(shape => (renderer: r.Key, shape))).ToLookup(x => x.renderer, x => x.shape, StringComparer.Ordinal);
+
     /// <summary>How the avatar moves one shape: whether face tracking does, and what (see <see cref="Driven.Sources"/>).</summary>
     private sealed class Use
     {

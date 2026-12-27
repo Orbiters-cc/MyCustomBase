@@ -1158,6 +1158,7 @@ public class FileManagerService
                             }
 
                             NativeMeshPayloadService.NativeMeshPayloadBuildResult payloadResult = null;
+                            var normalSelections = DynamicNormalsService.WithAnimated(dynamicNormalSelections, logicPrefab, payloadSource, entry.smrPaths);
                             yield return NativeMeshPayloadService.WriteEncryptedPayloadCoroutine(value => payloadResult = value,
                                 entry.sourceFbxPath,
                                 payloadSource,
@@ -1167,7 +1168,7 @@ public class FileManagerService
                                 includeDynamicNormalsBody || includeDynamicNormalsFlexing || dynamicNormalSelections?.Count > 0,
                                 includeDynamicNormalsBody,
                                 includeDynamicNormalsFlexing,
-                                createDeliveryVariants: true, dynamicNormalSelections: dynamicNormalSelections, encrypt: entry.encryptPayload);
+                                createDeliveryVariants: true, dynamicNormalSelections: normalSelections, encrypt: entry.encryptPayload);
                             entry.skeletonBones = NativeMeshPayloadService.CollectSkeletonBones(payloadSource, entry.localTargetPath ?? entry.sourceFbxPath, entry.smrPaths);
                             entry.rendererSlots = NativeMeshPayloadService.CollectRendererSlots(payloadSource, entry.smrPaths);
                             entry.outputHash = payloadResult.payloadHash;

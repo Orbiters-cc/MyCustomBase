@@ -39,6 +39,10 @@ public static class VersionCustomizationBuild
         public readonly List<SkinnedMeshRenderer> Base = new List<SkinnedMeshRenderer>();
         // Bones resting in another frame than on the original base model: animations written for that model are turned.
         public Dictionary<Transform, BoneFrameRetarget.Frame> Frames = new Dictionary<Transform, BoneFrameRetarget.Frame>();
+        // The same for the model the version was made on, where its bones rest otherwise than the avatar's original: the
+        // version's own animations were written for it.
+        public Dictionary<Transform, BoneFrameRetarget.Frame> VersionFrames = new Dictionary<Transform, BoneFrameRetarget.Frame>();
+        public bool Reorients => Frames.Count > 0 || VersionFrames.Count > 0;
         // The locked values the avatar's own animations write, right after VRCFury built them: others are added later by
         // build steps (face tracking, correctives) that the lock then overrides.
         public HashSet<(string, Type, string)> OwnAnimated;
@@ -63,11 +67,12 @@ public static class VersionCustomizationBuild
         var plan = new Plan();
         plan.Base.AddRange(MCBReFitIntegration.GetCustomBaseRenderers(owner));
         plan.Frames = ReorientedBones(owner, avatar.transform, plan.Base);
+        plan.VersionFrames = VersionReorientedBones(owner, avatar.transform, plan.Base);
         BuildContext.For(avatar).State<Planned>().Plan = plan;
         var config = owner.appliedCustomization;
         if (config == null)
         {
-            if (plan.Frames.Count > 0) AttachmentAnimationBuild.Prepare(avatar);
+            if (plan.Reorients) AttachmentAnimationBuild.Prepare(avatar);
             return;
         }
         config.Validate();
@@ -106,7 +111,7 @@ public static class VersionCustomizationBuild
         var moved = MovedBones(owner, avatar.transform);
         // Own every authored controller graph too, including avatars that do not use VRCFury. Stripping physic keeps
         // its meshes in that build data.
-        if (plan.Properties.Count > 0 || plan.Chains.ContainsValue(false) || moved.Count > 0 || plan.Frames.Count > 0)
+        if (plan.Properties.Count > 0 || plan.Chains.ContainsValue(false) || moved.Count > 0 || plan.Reorients)
         {
             var build = AttachmentAnimationBuild.Prepare(avatar);
             // The version reparented these bones; the avatar's own animations still use their former paths.
@@ -162,35 +167,99 @@ public static class VersionCustomizationBuild
     /// </summary>
     internal static Dictionary<Transform, BoneFrameRetarget.Frame> ReorientedBones(MyCustomBase owner, Transform root, IEnumerable<SkinnedMeshRenderer> renderers)
     {
-        var frames = new Dictionary<Transform, BoneFrameRetarget.Frame>();
-        var bones = renderers.Where(r => r != null).SelectMany(r => r.bones).Where(b => b != null && b != root && b.IsChildOf(root)).Distinct().ToList();
-        // The base model with this skeleton: a manually listed or recorded model can be a prop (a face tracking debug panel).
+        var bones = BaseBones(root, renderers);
+        return Turned(FramesFrom(OriginalRest(owner, bones), root, bones));
+    }
+
+    /// <summary>
+    /// The custom base's bones whose frame turned from the model the version was made on (the humanoid Avatar it ships), when
+    /// the avatar's own original rests them otherwise: Ultirex V5's toe animations are written for Rexouium 1.6, whose toes
+    /// are rolled 180° from its own and from Rexouium 1.7's, and turned the toes over on a 1.7.
+    /// </summary>
+    internal static Dictionary<Transform, BoneFrameRetarget.Frame> VersionReorientedBones(MyCustomBase owner, Transform root, IEnumerable<SkinnedMeshRenderer> renderers)
+    {
+        var none = new Dictionary<Transform, BoneFrameRetarget.Frame>();
+        string folder = VersionUnitsBuild.VersionFolder(owner);
+        var madeOn = folder != null ? AssetDatabase.LoadAssetAtPath<Avatar>(MCBUtils.CombineUnityPath(MCBUtils.ToUnityPath(folder), MCBUtils.DEFAULT_AVATAR_NAME)) : null;
+        if (madeOn == null) return none;
+        var bones = BaseBones(root, renderers);
+        return VersionFrames(RestOf(madeOn), OriginalRest(owner, bones), root, bones);
+    }
+
+    internal static Dictionary<Transform, BoneFrameRetarget.Frame> VersionFrames(Dictionary<string, (Quaternion parent, Quaternion bone)> madeOn,
+        Dictionary<string, (Quaternion parent, Quaternion bone)> originalRest, Transform root, List<Transform> bones)
+    {
+        var original = FramesFrom(originalRest, root, bones);
+        return Turned(FramesFrom(madeOn, root, bones)
+            .Where(f => !original.TryGetValue(f.Key, out var own) || Differ(own.Left, f.Value.Left) || Differ(own.Right, f.Value.Right))
+            .ToDictionary(f => f.Key, f => f.Value));
+    }
+
+    private static bool Differ(Quaternion a, Quaternion b) => Quaternion.Angle(a, b) > ReorientedAngle;
+
+    private static Dictionary<Transform, BoneFrameRetarget.Frame> Turned(Dictionary<Transform, BoneFrameRetarget.Frame> frames) =>
+        frames.Where(f => Differ(f.Value.Left, Quaternion.identity) || Differ(f.Value.Right, Quaternion.identity)).ToDictionary(f => f.Key, f => f.Value);
+
+    private static List<Transform> BaseBones(Transform root, IEnumerable<SkinnedMeshRenderer> renderers) =>
+        renderers.Where(r => r != null).SelectMany(r => r.bones).Where(b => b != null && b != root && b.IsChildOf(root)).Distinct().ToList();
+
+    // The base model with this skeleton: a manually listed or recorded model can be a prop (a face tracking debug panel).
+    private static Dictionary<string, (Quaternion parent, Quaternion bone)> OriginalRest(MyCustomBase owner, IEnumerable<Transform> bones)
+    {
         var model = AvatarBaseModels.WithSkeleton(owner.baseFbxFiles, bones);
-        if (model == null) return frames;
-        var original = model.GetComponentsInChildren<Transform>(true).GroupBy(t => t.name, StringComparer.Ordinal)
-            .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+        if (model == null) return new Dictionary<string, (Quaternion parent, Quaternion bone)>();
+        Quaternion Rest(Transform t) => Quaternion.Inverse(model.transform.rotation) * t.rotation;
+        return model.GetComponentsInChildren<Transform>(true).Where(t => t.parent != null).GroupBy(t => t.name, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => (Rest(g.First().parent), Rest(g.First())), StringComparer.Ordinal);
+    }
+
+    /// <summary>
+    /// Each bone's rest rotation and its parent's, relative to the model's root, from the pose a humanoid Avatar was made in.
+    /// </summary>
+    internal static Dictionary<string, (Quaternion parent, Quaternion bone)> RestOf(Avatar avatar)
+    {
+        // The parents' names are in the asset only: SkeletonBone keeps them internal.
+        var skeleton = new SerializedObject(avatar).FindProperty("m_HumanDescription.m_Skeleton");
+        var bones = new Dictionary<string, (string parent, Quaternion local)>(StringComparer.Ordinal);
+        for (int i = 0; skeleton != null && i < skeleton.arraySize; i++)
+        {
+            var bone = skeleton.GetArrayElementAtIndex(i);
+            string name = bone.FindPropertyRelative("m_Name").stringValue;
+            if (!bones.ContainsKey(name)) bones[name] = (bone.FindPropertyRelative("m_ParentName").stringValue, bone.FindPropertyRelative("m_Rotation").quaternionValue);
+        }
+        Quaternion Rest(string name, int depth)
+        {
+            if (depth > 256) throw new InvalidOperationException("The skeleton of " + avatar.name + " has a parent cycle at " + name + ".");
+            // The first bone is the model itself: rests are relative to it.
+            return string.IsNullOrEmpty(name) || !bones.TryGetValue(name, out var bone) || string.IsNullOrEmpty(bone.parent)
+                ? Quaternion.identity : Rest(bone.parent, depth + 1) * bone.local;
+        }
+        return bones.Where(b => !string.IsNullOrEmpty(b.Value.parent))
+            .ToDictionary(b => b.Key, b => (Rest(b.Value.parent, 0), Rest(b.Key, 0)), StringComparer.Ordinal);
+    }
+
+    private static Dictionary<Transform, BoneFrameRetarget.Frame> FramesFrom(Dictionary<string, (Quaternion parent, Quaternion bone)> authored, Transform root, IEnumerable<Transform> bones)
+    {
+        var frames = new Dictionary<Transform, BoneFrameRetarget.Frame>();
         var animator = root.GetComponent<Animator>();
         var humanoid = new HashSet<string>(animator != null && animator.avatar != null && animator.avatar.isHuman
             ? animator.avatar.humanDescription.human.Select(h => h.boneName) : Enumerable.Empty<string>(), StringComparer.Ordinal);
-        Quaternion Rest(Transform t, Transform space) => Quaternion.Inverse(space.rotation) * t.rotation;
+        Quaternion Rest(Transform t) => Quaternion.Inverse(root.rotation) * t.rotation;
         foreach (var bone in bones)
-        {
-            if (humanoid.Contains(bone.name) || bone.parent == null || !original.TryGetValue(bone.name, out var before) || before.parent == null) continue;
-            var frame = BoneFrameRetarget.Frame.Between(Rest(before.parent, model.transform), Rest(before, model.transform), Rest(bone.parent, root), Rest(bone, root));
-            if (Quaternion.Angle(frame.Left, Quaternion.identity) > ReorientedAngle || Quaternion.Angle(frame.Right, Quaternion.identity) > ReorientedAngle)
-                frames[bone] = frame;
-        }
+            if (!humanoid.Contains(bone.name) && bone.parent != null && authored.TryGetValue(bone.name, out var before))
+                frames[bone] = BoneFrameRetarget.Frame.Between(before.parent, before.bone, Rest(bone.parent), Rest(bone));
         return frames;
     }
 
     // After VRCFury: its merged controllers (the logic's own animations included) are build copies by now.
-    private static void Reorient(GameObject avatar, IEnumerable<AnimatorController> controllers, Dictionary<Transform, BoneFrameRetarget.Frame> frames)
+    // The clips turned leave the list.
+    private static void Reorient(GameObject avatar, List<AnimationClip> clips, Dictionary<Transform, BoneFrameRetarget.Frame> frames)
     {
+        if (frames.Count == 0) return;
         var byPath = new Dictionary<string, BoneFrameRetarget.Frame>(StringComparer.Ordinal);
         foreach (var pair in frames)
             if (pair.Key != null && pair.Key.IsChildOf(avatar.transform)) byPath[AnimationUtility.CalculateTransformPath(pair.Key, avatar.transform)] = pair.Value;
-        var clips = controllers.SelectMany(c => c.animationClips).Where(AttachmentAnimationBuild.IsBuildData).ToList();
-        int changed = BoneFrameRetarget.Retarget(clips, byPath);
+        int changed = clips.RemoveAll(clip => BoneFrameRetarget.Retarget(new[] { clip }, byPath) > 0);
         if (changed > 0) MCBLogger.Log("[MCB] " + changed + " animations follow the custom base's re-oriented bones (" + string.Join(", ", frames.Keys.Where(k => k != null).Select(k => k.name).Take(6)) + (frames.Count > 6 ? "…" : "") + ").");
     }
 
@@ -334,7 +403,13 @@ public static class VersionCustomizationBuild
         var plan = PlanOf(avatar);
         if (plan == null || plan.Applied) return;
         Lock(avatar);
-        if (plan.Frames.Count > 0) Reorient(avatar, BlendShapeLinkEngine.CollectBuiltControllers(avatar), plan.Frames);
+        if (plan.Reorients)
+        {
+            // A clip was written for one model: the ones turned for the version's are not turned again for the avatar's.
+            var clips = BlendShapeLinkEngine.CollectBuiltControllers(avatar).SelectMany(c => c.animationClips).Where(AttachmentAnimationBuild.IsBuildData).Distinct().ToList();
+            Reorient(avatar, clips, plan.VersionFrames);
+            Reorient(avatar, clips, plan.Frames);
+        }
         // The animations are final from here: the unused blendshapes leave the meshes before the twist and physic copy them.
         TwistBoneService.Generate(avatar, plan.Twists, PruneBlendShapes(avatar, plan));
         // After armature links: clothing merged onto the chains is rebound with the body.

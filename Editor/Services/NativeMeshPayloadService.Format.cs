@@ -160,9 +160,7 @@ public static partial class NativeMeshPayloadService
             for (int shape = 0; shape < mesh.blendShapeCount; shape++)
             {
                 string shapeName = mesh.GetBlendShapeName(shape) ?? "";
-                bool includeNormalTangents = ShouldSerializeBlendShapeNormalTangents(mesh, shapeName)
-                    || (normalFrames != null && (shapeName.IndexOf("muscle", StringComparison.OrdinalIgnoreCase) >= 0
-                        || shapeName.IndexOf("flex", StringComparison.OrdinalIgnoreCase) >= 0));
+                bool includeNormalTangents = WritesOwnNormals(mesh, shapeName, normalFrames != null);
                 writer.Write(shapeName);
                 int frameCount = mesh.GetBlendShapeFrameCount(shape);
                 writer.Write(frameCount);
@@ -768,21 +766,13 @@ public static partial class NativeMeshPayloadService
         return EstimateSparseVector3ArrayBytes(vertexCount);
     }
 
-    private static bool ShouldSerializeBlendShapeNormalTangents(Mesh mesh, string shapeName)
-    {
-        if (mesh == null || string.IsNullOrWhiteSpace(shapeName))
-        {
-            return false;
-        }
-
-        if (mesh.name?.IndexOf("DynamicNormals", StringComparison.OrdinalIgnoreCase) < 0)
-        {
-            return false;
-        }
-
-        string lower = shapeName.ToLowerInvariant();
-        return lower.Contains("muscle") || lower.Contains("flex");
-    }
+    /// <summary>
+    /// Whether a payload ships the normals the model itself gives a blendshape, rather than none: a flex or muscle shape of a
+    /// mesh with recalculated normals (<paramref name="recalculated"/>, or baked in before).
+    /// </summary>
+    internal static bool WritesOwnNormals(Mesh mesh, string shapeName, bool recalculated) =>
+        (recalculated || mesh.name.IndexOf("DynamicNormals", StringComparison.OrdinalIgnoreCase) >= 0)
+        && (shapeName.IndexOf("muscle", StringComparison.OrdinalIgnoreCase) >= 0 || shapeName.IndexOf("flex", StringComparison.OrdinalIgnoreCase) >= 0);
 
     // A sparse array stands for a whole vertex array: its length is bounded by its mesh's vertices (which were read from the
     // payload's own bytes) and the vertex array it stands for is charged to the payload's budget, as when it was expanded.

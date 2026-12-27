@@ -1,5 +1,10 @@
 # My Custom Base (MCB) by Enzo
 
+## 1.15.11 — 2026-12-27
+
+- **Toes no longer flip when they curl.** Ultirex V5 brings toe animations written for Rexouium 1.6, whose toes are rolled 180° from Rexouium 1.7's: on a 1.7, curling the toes turned them upside down. The build now turns a version's own animations to the avatar's bones when the version was made on another original. Upload the avatar again to get it.
+- **Creators: flex shapes missing from Dynamic normals are added when the version is built.** A flex or muscle blendshape the version's own animations move, which turns the shading of large areas it does not move (a flex later split in left and right halves), gets its normals recalculated with the chosen ones. Versions already published need to be built and published again.
+
 ## 1.15.10 — 2026-12-24
 
 - When the base's original model is missing from the project, or no version exists for it, MCB says so in its window as before and no longer sends it as an error report.
