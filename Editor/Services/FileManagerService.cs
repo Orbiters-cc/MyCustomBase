@@ -20,6 +20,10 @@ public class FileManagerService
     {
         if (target == null) throw new ArgumentNullException(nameof(target));
         if (sourceFiles == null) throw new ArgumentNullException(nameof(sourceFiles));
+        // The same files again (looked up at every selection): no Undo step and no edit of the avatar, which would tell
+        // every tool that it changed.
+        if (target.baseFbxFiles.SequenceEqual(sourceFiles) && target.modelFileBuildEntries.Count == sourceFiles.Count &&
+            target.modelFileBuildEntries.All(entry => entry != null)) return;
         var previous = new Dictionary<GameObject, CreatorModelFileBuildEntry>();
         for (int i = 0; i < target.baseFbxFiles.Count; i++)
         {

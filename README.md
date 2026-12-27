@@ -1,5 +1,12 @@
 # My Custom Base (MCB) by Enzo
 
+## 1.15.12 — 2026-12-27
+
+- **Selecting an avatar no longer counts as editing it.** Each click wrote the version's source files to the avatar again,
+  even when nothing had changed: the scene became unsaved, an Undo step was added, and every other tool refreshed.
+- Inspector tabs hidden behind another tab no longer load MCB until you look at them.
+- Needs Orbiters Toolkit 0.5.37.
+
 ## 1.15.11 — 2026-12-27
 
 - **Toes no longer flip when they curl.** Ultirex V5 brings toe animations written for Rexouium 1.6, whose toes are rolled 180° from Rexouium 1.7's: on a 1.7, curling the toes turned them upside down. The build now turns a version's own animations to the avatar's bones when the version was made on another original. Upload the avatar again to get it.

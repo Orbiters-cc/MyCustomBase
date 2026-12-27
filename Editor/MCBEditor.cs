@@ -104,6 +104,8 @@ public class MCBEditor : UnityEditor.Editor
     public string uiRenderingError;
     private string lastUiRenderingExceptionSignature;
     private bool projectRefreshPending;
+    // What changed while this view's tab was hidden: refreshed when it is shown again.
+    [NonSerialized] private McbViewParts missedParts;
 
     public static bool IsDevModeWarningEnabled
     {
@@ -128,6 +130,15 @@ public class MCBEditor : UnityEditor.Editor
             return;
         }
         session = McbSession.For(customBaseTarget);
+        LiveEditors.Add(this);
+        HookProjectChanges();
+    }
+
+    // The view's own part, once it is on screen: Unity makes an editor for every Inspector tab at each selection, the tabs
+    // hidden behind others too, and each looked the avatar over (its models, versions, face tracking and asset gallery).
+    private void StartView()
+    {
+        if (viewRefresh != null) return;
         viewRefresh = new McbViewRefresh(RefreshSections);
         session.Changed += OnSessionChanged;
         session.AuthenticationChanged += OnAuthenticationChanged;
@@ -154,8 +165,6 @@ public class MCBEditor : UnityEditor.Editor
 
         // Subscribe to play mode state changes
         EditorApplication.playModeStateChanged += OnPlayModeStateChanged;
-        LiveEditors.Add(this);
-        HookProjectChanges();
 
         PlayPendingComponentAddedMeshEffect();
     }
@@ -172,6 +181,7 @@ public class MCBEditor : UnityEditor.Editor
             session.warningsModule.Changed -= OnWarningsChanged;
         }
         viewRefresh?.Cancel();
+        viewRefresh = null;
         dependencyInstallerModule?.DetachUIToolkit();
         dependencyInstallerModule?.Dispose();
         versionModule?.DetachUIToolkit();
@@ -196,12 +206,19 @@ public class MCBEditor : UnityEditor.Editor
         LiveEditors.Remove(this);
     }
 
+    // Built once on screen, never for a tab hidden behind others.
     public override VisualElement CreateInspectorGUI()
+    {
+        var shell = new OrbitersInspectorShell();
+        Orbiters.Toolkit.Editor.ShownContent.WhenShown(shell, () => { if (this != null && customBaseTarget != null && session != null) { StartView(); BuildInspector(shell); } });
+        return shell;
+    }
+
+    private void BuildInspector(OrbitersInspectorShell shell)
     {
         dynamicUiSchedule?.Pause();
         dynamicUiSchedule = null;
 
-        var shell = new OrbitersInspectorShell();
         uiToolkitRoot = shell;
         LoadUiToolkitStyleSheets(uiToolkitRoot);
         chromeSurfaceHost = shell.Glow;
@@ -266,10 +283,17 @@ public class MCBEditor : UnityEditor.Editor
         viewRefresh?.Flush();
         OrderUiToolkitLayers();
         dynamicUiSchedule = uiToolkitRoot.schedule.Execute(() => assetGalleryModule?.UpdateDynamicUiContent()).Every(3000);
-        // Shown again (an inactive docked tab selected): catch up with the project changes made while hidden.
-        uiToolkitRoot.RegisterCallback<AttachToPanelEvent>(_ => { if (projectRefreshPending) uiToolkitRoot?.schedule.Execute(RefreshPendingEditors); });
-
-        return uiToolkitRoot;
+        // Just built from the project as it is.
+        projectRefreshPending = false;
+        missedParts = McbViewParts.None;
+        // Shown again (an inactive docked tab selected): catch up with what changed while hidden.
+        uiToolkitRoot.RegisterCallback<AttachToPanelEvent>(_ =>
+        {
+            if (projectRefreshPending) uiToolkitRoot?.schedule.Execute(RefreshPendingEditors);
+            if (missedParts == McbViewParts.None) return;
+            RequestRefresh(missedParts);
+            missedParts = McbViewParts.None;
+        });
     }
 
     /// <summary>Rebuilds these sections of this view on the next editor frame, together with whatever else was asked for by then.</summary>
@@ -285,6 +309,7 @@ public class MCBEditor : UnityEditor.Editor
         // A download, delete or switch starting or ending changes the version section's buttons.
         if ((parts & McbViewParts.Busy) != 0) parts |= McbViewParts.Versions;
         parts &= ~(McbViewParts.Busy | McbViewParts.Repaint);
+        if (!IsShown) { missedParts |= parts; return; }
         if (parts != McbViewParts.None && viewRefresh != null)
         {
             viewRefresh.Request(parts);
@@ -295,7 +320,11 @@ public class MCBEditor : UnityEditor.Editor
 
     private void OnAuthenticationChanged() => assetGalleryModule?.OnAuthenticationChanged();
 
-    private void OnModelsDetected() => assetGalleryModule?.RefreshIfNeeded(force: true);
+    private void OnModelsDetected()
+    {
+        if (IsShown) assetGalleryModule?.RefreshIfNeeded(force: true);
+        else projectRefreshPending = true;
+    }
 
     private void RefreshSections(McbViewParts parts)
     {
