@@ -841,6 +841,12 @@ public class NetworkService
             {
                 text = await McbHttp.TextAsync(url, authToken, MCBRequestPolicy.Backend("Check connection"), GetTimeoutSeconds(NetworkRequestType.ConnectionCheck));
             }
+            // The sign-in ended: MCB shows it and asks to sign in again. Nothing failed.
+            catch (OrbitersHttpException ex) when (ex.StatusCode == 401)
+            {
+                MCBLogger.Log("[MCB] Connection check: the sign-in has ended.");
+                return new CheckConnectionResponse { state = "disconnected" };
+            }
             catch (OrbitersHttpException ex)
             {
                 MCBLogger.LogWarning($"[MCB] Connection check failed: [{ex.StatusCode}] [url: {SanitizeUrlForLogs(url)}] {ex.Message} {(string.IsNullOrEmpty(ex.Body) ? string.Empty : "- " + ex.Body)}");

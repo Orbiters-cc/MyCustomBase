@@ -118,6 +118,31 @@ public sealed class McbHttpTests
         }
     }
 
+    // A sign-in that ended is an ordinary answer (MCB asks to sign in again), not a warning; another refusal is one.
+    [UnityTest]
+    public IEnumerator AnEndedSignInIsDisconnectedWithoutAWarning()
+    {
+        int status = 401, warnings = 0;
+        void Count(string text, string stack, UnityEngine.LogType type) { if (type == UnityEngine.LogType.Warning && text.Contains("Connection check")) warnings++; }
+        UnityEngine.Application.logMessageReceived += Count;
+        try
+        {
+            using (var server = new Server(context => Write(context, status, "{\"error\":\"Unauthorized access\"}")))
+            {
+                var ended = new NetworkService().CheckConnectionDetailedAsync(server.Root + "check", "orbit-secret");
+                yield return Wait(ended);
+                Assert.That(ended.Result.state, Is.EqualTo("disconnected"));
+                Assert.That(warnings, Is.EqualTo(0));
+                status = 403;
+                var refused = new NetworkService().CheckConnectionDetailedAsync(server.Root + "check", "orbit-secret");
+                yield return Wait(refused);
+                Assert.That(refused.Result.state, Is.EqualTo("disconnected"));
+                Assert.That(warnings, Is.EqualTo(1));
+            }
+        }
+        finally { UnityEngine.Application.logMessageReceived -= Count; }
+    }
+
     // FetchVersionsAsync: a GET with the token; the versions are read; an access denial names its asset.
     [UnityTest]
     public IEnumerator VersionFetchesReadTheVersionsOrTheAccessDenial()

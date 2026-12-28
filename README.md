@@ -1,5 +1,9 @@
 # My Custom Base (MCB) by Enzo
 
+## 1.15.13 — 2026-12-28
+
+- A sign-in that has ended is no longer reported to Orbiters as a problem; MCB still asks you to sign in again.
+
 ## 1.15.12 — 2026-12-27
 
 - **Selecting an avatar no longer counts as editing it.** Each click wrote the version's source files to the avatar again,
