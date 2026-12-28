@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using Orbiters.Toolkit.Editor.Animations;
+using Orbiters.Toolkit.Editor.VRChat;
 using Orbiters.Toolkit.Editor.VRChat.Attachments;
 using Orbiters.Toolkit.Editor.VRChat.BlendShapes;
 using Orbiters.Toolkit.Editor.VRChat.Build;
@@ -64,6 +65,7 @@ public static class VersionCustomizationBuild
         if (AppliedBuilds.TryGetValue(avatar, out _)) return;
         var owner = avatar.GetComponentInChildren<MyCustomBase>(true);
         if (owner == null || owner.appliedCustomBaseAssetId <= 0) return;
+        FollowHeldBones(avatar.transform);
         var plan = new Plan();
         plan.Base.AddRange(MCBReFitIntegration.GetCustomBaseRenderers(owner));
         plan.Frames = ReorientedBones(owner, avatar.transform, plan.Base);
@@ -82,7 +84,7 @@ public static class VersionCustomizationBuild
             // Blendshapes and objects are locked against the avatar's own animations.
             var enabled = ModeService.EnabledIds(owner);
             McbLogicHealth.ValidateForBuild(owner, avatar.transform, config.modes, enabled);
-            var modes = ModeService.BuildPlan(config.modes, enabled);
+            var modes = ModeService.BuildPlan(avatar.transform, config.modes, enabled);
             foreach (var shape in modes.LockedShapes)
             {
                 var target = AvatarPaths.Renderer(avatar.transform, shape.mesh)?.transform;
@@ -145,6 +147,38 @@ public static class VersionCustomizationBuild
         property.Captured = renderer.GetBlendShapeWeight(index);
     }
 
+    /// <summary>
+    /// The version's own animations name its bones by its own skeleton's paths: those the avatar keeps elsewhere (Rexouium
+    /// 1.7's ears, on "HeadGRP") are given where they are, in the logic's Full Controllers on the build copy. Before VRCFury:
+    /// it merges the animations, and one of a path that is not there plays nothing. <see cref="VersionUnitsBuild"/> puts their
+    /// values below what holds the bone.
+    /// </summary>
+    internal static void FollowHeldBones(Transform avatar)
+    {
+        var held = NativeMeshPayloadService.HeldBones(avatar);
+        if (held.Count == 0) return;
+        foreach (var logic in McbLogicHealth.DirectLogicRoots(avatar))
+            foreach (var (component, _, kind) in VrcFury.Features(logic.gameObject))
+            {
+                if (kind != "FullController") continue;
+                using var serialized = new SerializedObject(component);
+                var rules = serialized.FindProperty("content.rewriteBindings");
+                if (rules == null || !rules.isArray) continue;
+                // After the logic's own rules, which VRCFury applies first, one after the other.
+                // The deepest bones first: once a bone's parent has its path on the avatar, no rule knows the bone any more.
+                foreach (var bone in held)
+                {
+                    rules.arraySize++;
+                    var rule = rules.GetArrayElementAtIndex(rules.arraySize - 1);
+                    rule.FindPropertyRelative("from").stringValue = bone.VersionPath;
+                    rule.FindPropertyRelative("to").stringValue = bone.Path;
+                    rule.FindPropertyRelative("delete").boolValue = false;
+                }
+                serialized.ApplyModifiedPropertiesWithoutUndo();
+            }
+        MCBLogger.Log($"[MCB] The version's animations follow {held.Count} bone(s) your avatar keeps on its own holder: {string.Join(", ", held.Select(h => h.Bone.name))}.");
+    }
+
     /// <summary>Bones the applied version moved to another parent, with the path they had on the original avatar.</summary>
     internal static List<(Transform target, string formerPath)> MovedBones(MyCustomBase owner, Transform root)
     {
@@ -183,7 +217,17 @@ public static class VersionCustomizationBuild
         var madeOn = folder != null ? AssetDatabase.LoadAssetAtPath<Avatar>(MCBUtils.CombineUnityPath(MCBUtils.ToUnityPath(folder), MCBUtils.DEFAULT_AVATAR_NAME)) : null;
         if (madeOn == null) return none;
         var bones = BaseBones(root, renderers);
-        return VersionFrames(RestOf(madeOn), OriginalRest(owner, bones), root, bones);
+        return VersionFrames(ThroughHolders(RestOf(madeOn), NativeMeshPayloadService.HeldBones(root)), OriginalRest(owner, bones), root, bones);
+    }
+
+    // The version's animations of a bone the avatar keeps on its own holder are below that holder by now (VersionUnitsBuild):
+    // the holder is no turn of the bone's frame.
+    internal static Dictionary<string, (Quaternion parent, Quaternion bone)> ThroughHolders(Dictionary<string, (Quaternion parent, Quaternion bone)> rest,
+        IEnumerable<NativeMeshPayloadService.HeldBone> held)
+    {
+        foreach (var bone in held)
+            if (rest.TryGetValue(bone.Bone.name, out var at)) rest[bone.Bone.name] = (at.parent * bone.Holder.Rotation, at.bone);
+        return rest;
     }
 
     internal static Dictionary<Transform, BoneFrameRetarget.Frame> VersionFrames(Dictionary<string, (Quaternion parent, Quaternion bone)> madeOn,

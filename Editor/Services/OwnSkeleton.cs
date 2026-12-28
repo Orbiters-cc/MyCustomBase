@@ -28,6 +28,9 @@ public sealed class OwnSkeleton
     /// <summary>The avatar renderers that stand for the model's renderers.</summary>
     public readonly Dictionary<SkinnedMeshRenderer, SkinnedMeshRenderer> Renderers = new Dictionary<SkinnedMeshRenderer, SkinnedMeshRenderer>();
 
+    /// <summary>What finding a version's bones reads, for as long as this skeleton is kept (<see cref="Scope"/>).</summary>
+    internal NativeMeshPayloadService.BoneLookup Lookup;
+
     private readonly HashSet<Transform> baseWeighted = new HashSet<Transform>();
     private readonly HashSet<Transform> humanChain = new HashSet<Transform>();
 
@@ -83,11 +86,15 @@ public sealed class OwnSkeleton
         if (avatarRoot == null) return result;
         result.CollectHumanChain();
         result.Armature = result.FindOwnArmature(null, OwnerModelLevels(avatarRoot));
-        if (result.Armature != null)
-            foreach (var renderer in avatarRoot.GetComponentsInChildren<SkinnedMeshRenderer>(true))
-                if (result.IsOwnRenderer(renderer))
-                    foreach (var bone in renderer.bones) if (bone != null) result.baseWeighted.Add(bone);
+        if (result.Armature != null) result.CollectBaseWeighted();
         return result;
+    }
+
+    private void CollectBaseWeighted()
+    {
+        using var still = Unchanging();
+        foreach (var renderer in Root.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+            if (IsOwnRenderer(renderer)) foreach (var bone in renderer.bones) if (bone != null) baseWeighted.Add(bone);
     }
 
     private void ResolveInternal(Transform modelRoot)
@@ -122,8 +129,7 @@ public sealed class OwnSkeleton
                 if (above != null && (above == Armature || above.IsChildOf(Armature))) Armature = above;
             }
         }
-        foreach (var renderer in Root.GetComponentsInChildren<SkinnedMeshRenderer>(true))
-            if (IsOwnRenderer(renderer)) foreach (var bone in renderer.bones) if (bone != null) baseWeighted.Add(bone);
+        CollectBaseWeighted();
 
         var modelArmature = ModelArmature(modelRoot, modelRenderers);
         var needed = new HashSet<Transform>(modelRenderers.SelectMany(r => r.bones.Append(r.rootBone)).Where(b => b != null && b != modelRoot));
@@ -228,17 +234,51 @@ public sealed class OwnSkeleton
     {
         if (Armature == null || t == null || !t.IsChildOf(Armature) || t == Armature) return false;
         var ownInstance = PrefabUtility.GetNearestPrefabInstanceRoot(Armature.gameObject);
+        string armature = BaseName(Armature.name);
         for (var node = t; node != null && node != Armature; node = node.parent)
         {
-            if (BaseName(node.name) == BaseName(Armature.name)) return true;
-            for (var ancestor = node.parent; ancestor != null; ancestor = ancestor.parent)
+            if (unchanging != null && unchanging.TryGetValue(node, out bool known)) return Known(t, node, known);
+            string name = node.name;
+            bool copy = BaseName(name) == armature;
+            for (var ancestor = node.parent; !copy && ancestor != null; ancestor = ancestor.parent)
             {
-                if (ancestor.name == node.name) return true;
+                copy = ancestor.name == name;
                 if (ancestor == Armature) break;
             }
-            if (PrefabUtility.IsAnyPrefabInstanceRoot(node.gameObject) && node.gameObject != ownInstance) return true;
+            if (copy || PrefabUtility.IsAnyPrefabInstanceRoot(node.gameObject) && node.gameObject != ownInstance) return Known(t, node, true);
         }
-        return false;
+        return Known(t, Armature, false);
+    }
+
+    // The answer for a transform is the one of everything between it and where it was found.
+    private bool Known(Transform from, Transform to, bool copy)
+    {
+        if (unchanging != null)
+            for (var node = from; node != null && node != Armature; node = node.parent)
+            {
+                unchanging[node] = copy;
+                if (node == to) break;
+            }
+        return copy;
+    }
+
+    private Dictionary<Transform, bool> unchanging;
+
+    private sealed class UnchangingEnd : IDisposable
+    {
+        public OwnSkeleton Skeleton;
+        public void Dispose() { if (Skeleton != null) Skeleton.unchanging = null; Skeleton = null; }
+    }
+
+    /// <summary>
+    /// Until disposed, nothing under <see cref="Root"/> is added, renamed or moved to another parent: which bones are an
+    /// outfit's is found once for each (it was read again for every bone of every renderer).
+    /// </summary>
+    public IDisposable Unchanging()
+    {
+        if (unchanging != null) return new UnchangingEnd();
+        unchanging = new Dictionary<Transform, bool>();
+        return new UnchangingEnd { Skeleton = this };
     }
 
     /// <summary>A renderer of the avatar's own: outside every top-level branch but the root's renderers, skinned mostly to own-armature bones.</summary>

@@ -483,7 +483,8 @@ public class AnimationPositionOffsetService
             if (!TryGetOffsetForPath(offsetLookup, binding.path, out var offset)) continue;
 
             float component = axis == 0 ? offset.x : axis == 1 ? offset.y : offset.z;
-            if (Mathf.Abs(component) <= PositionEpsilon) continue;
+            // In the avatar's units by now (a hundredth of the version's on a centimetre armature): next to the offset itself.
+            if (Mathf.Abs(component) <= Mathf.Min(PositionEpsilon, offset.magnitude * 1e-3f)) continue;
 
             var curve = AnimationUtility.GetEditorCurve(sourceClip, binding);
             if (curve == null || curve.length == 0) continue;

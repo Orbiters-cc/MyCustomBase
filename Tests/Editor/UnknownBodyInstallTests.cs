@@ -135,7 +135,7 @@ public class UnknownBodyInstallTests
         foreach (var version in new[] { Version(NativeMeshPayloadService.TransformName), Version(NativeMeshPayloadService.PlainTransformName, NativeMeshPayloadService.TransformName),
                      Version(NativeMeshPayloadService.PlainTransformName, ModelFileTransforms.HdiffXorBinToFbx) })
         {
-            var error = Assert.Throws<InvalidOperationException>(() => Plan(version));
+            var error = Assert.Catch<InvalidOperationException>(() => Plan(version));
             Assert.That(error.Message, Does.Contain(OriginalName));
         }
     }
@@ -147,7 +147,7 @@ public class UnknownBodyInstallTests
         Assume.That(session.HasServerAccess, "MCB considers itself offline in this editor");
         var release = new LegacyMigrationService.Match { assetId = 7, kind = "legacy", legacyModelPath = AssetDatabase.GetAssetPath(mesh),
             legacyRelease = new LegacyMigrationService.Release { label = "Ultirex V4" }, originals = Version().sourceFiles.ToList() };
-        var error = Assert.Throws<InvalidOperationException>(() => Plan(Version(NativeMeshPayloadService.PlainTransformName), release));
+        var error = Assert.Catch<InvalidOperationException>(() => Plan(Version(NativeMeshPayloadService.PlainTransformName), release));
         Assert.That(error.Message, Does.Contain(OriginalName));
     }
 

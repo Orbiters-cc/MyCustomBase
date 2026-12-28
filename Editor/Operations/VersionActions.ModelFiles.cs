@@ -269,7 +269,7 @@ public partial class VersionActions
         string binPath = ResolveVersionPatchPath(version, patchFile);
         // Preparation has already materialized the payload cache; assign meshes/pose synchronously.
         NativeMeshPayloadService.ApplyEncryptedPayload(AvatarPaths.Root(session.customBaseTarget), version, patchFile,
-            binPath, originalFbxPath, fileManagerService, targetFbxPath);
+            binPath, originalFbxPath, fileManagerService, targetFbxPath, last: false); // ApplyAdvancedMeshAuthoringPose finishes
         RenewFileOperationAfterImport(); // the payload's meshes are created and imported
     }
 
@@ -418,7 +418,7 @@ public partial class VersionActions
                 ResolveVersionPatchPath(version, patchFile),
                 ResolvePayloadKeyPath(version, patchFile, targetFbxPath, "advanced mesh authoring pose"),
                 fileManagerService);
-            NativeMeshPayloadService.ApplyPayloadAuthoringPose(root, payload, targetFbxPath, NativeMeshPayloadService.VersionHumanoid(version));
+            NativeMeshPayloadService.ApplyPayloadAuthoringPose(root, payload, targetFbxPath, NativeMeshPayloadService.VersionHumanoid(version), last: patchFile == advancedPatchFiles[advancedPatchFiles.Length - 1]);
         }
     }
 

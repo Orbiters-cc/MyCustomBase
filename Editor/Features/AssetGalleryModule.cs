@@ -283,10 +283,13 @@ public partial class AssetGalleryModule
     {
         this.galleryRoot = galleryRoot;
         this.commentsRoot = commentsRoot;
+        AvatarAssetDiscoveryService.DiskImagesDue -= UpdateDynamicUiContent;
+        AvatarAssetDiscoveryService.DiskImagesDue += UpdateDynamicUiContent;
     }
 
     public void DetachUIToolkit()
     {
+        AvatarAssetDiscoveryService.DiskImagesDue -= UpdateDynamicUiContent;
         galleryRoot = null;
         commentsRoot = null;
         thumbnailImages.Clear();

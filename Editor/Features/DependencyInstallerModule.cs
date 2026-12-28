@@ -32,6 +32,7 @@ public class DependencyInstallerModule
 
     public void Dispose()
     {
+        disposed = true;
         VpmDependencies.StatusChanged -= OnDependencyStatusChanged;
     }
 
@@ -114,9 +115,52 @@ public class DependencyInstallerModule
         actionRow.Add(installButton);
     }
 
+    // The last answer, shown while the project's packages are read again (on a worker).
+    private static List<VpmDependencyStatus> lastMissing = new List<VpmDependencyStatus>();
+    private bool waiting, disposed;
+    // Whether nothing was missing at the last answer, kept over script reloads: only an editor session's first look has none.
+    private const string CompleteKey = "MCB.DependenciesComplete";
+
+    // The answer stands until the project's packages change: one removed since must be seen before anything runs.
+    [InitializeOnLoadMethod]
+    private static void ForgetOnPackageChange() => UnityEditor.PackageManager.Events.registeredPackages += _ => SessionState.EraseBool(CompleteKey);
+
+    /// <summary>The packages have not been read yet since the editor started or they changed: nothing runs before the answer.</summary>
+    public bool IsChecking { get; private set; }
+
     private void RefreshStatuses()
     {
-        missingRequiredDependencies = McbDependencies.Vpm.MissingRequired();
+        var ready = VpmDependencies.PrepareAsync();
+        if (ready.IsCompleted) Answered();
+        else
+        {
+            IsChecking = lastMissing.Count == 0 && !SessionState.GetBool(CompleteKey, false);
+            if (!waiting) WaitFor(ready);
+        }
+        missingRequiredDependencies = lastMissing;
+    }
+
+    private void Answered()
+    {
+        lastMissing = McbDependencies.Vpm.MissingRequired();
+        SessionState.SetBool(CompleteKey, lastMissing.Count == 0);
+        IsChecking = false;
+    }
+
+    private async void WaitFor(System.Threading.Tasks.Task ready)
+    {
+        waiting = true;
+        try { await ready; }
+        // The statuses say what could not be read.
+        catch (Exception) { }
+        finally { waiting = false; }
+        if (disposed) return;
+        var before = missingRequiredDependencies.Select(d => d.Id + d.Error).ToList();
+        bool checking = IsChecking;
+        Answered();
+        if (!checking && before.SequenceEqual(lastMissing.Select(d => d.Id + d.Error))) return;
+        RefreshUIToolkit();
+        editor.RequestRefresh(McbViewParts.All);
     }
 
     private string BuildTitle()

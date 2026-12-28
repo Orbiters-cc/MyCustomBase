@@ -75,6 +75,7 @@ public static partial class NativeMeshPayloadService
         // fallback can silently bind a skin weight to the wrong joint after rig edits.
         var records = payload.renderers ?? new List<NativeMeshPayloadRenderer>();
         EnsurePayloadBones(avatarRoot, payload);
+        using var bonesInPlace = OwnSkeleton.ForAvatar(avatarRoot).Unchanging();
         var targets = new SkinnedMeshRenderer[records.Count];
         for (int i = 0; i < records.Count; i++)
         {
@@ -152,7 +153,9 @@ public static partial class NativeMeshPayloadService
     /// model's own rest pose (Ultirex's is a star pose); with this model the avatar keeps the base's pose instead.</param>
     /// <param name="versionHumanoid">The version's own humanoid (its default avatar): which of its bones each limb is, for
     /// avatars whose humanoid limbs are other bones than the ones the body hangs on (a Digitigrade rig's Planti_* legs).</param>
-    public static void ApplyPayloadAuthoringPose(Transform avatarRoot, NativeMeshPayloadAsset payload, string basePoseFbxPath = null, Avatar versionHumanoid = null)
+    /// <param name="last">False while more of the version's payloads follow: keeping the base's pose and measuring every
+    /// renderer's bounds look at the whole avatar, so they are done once, on the final pose.</param>
+    public static void ApplyPayloadAuthoringPose(Transform avatarRoot, NativeMeshPayloadAsset payload, string basePoseFbxPath = null, Avatar versionHumanoid = null, bool last = true)
     {
         if (avatarRoot == null || payload == null)
         {
@@ -164,6 +167,7 @@ public static partial class NativeMeshPayloadService
             throw new InvalidDataException("Native mesh payload is missing required authoring pose data.");
         }
         using var skeletonScope = OwnSkeleton.Scope();
+        using var bonesInPlace = OwnSkeleton.ForAvatar(avatarRoot).Unchanging();
         payload = InAvatarUnits(avatarRoot, payload);
         var units = payload.units != null && payload.units.Converts ? payload.units : null;
 
@@ -238,8 +242,11 @@ public static partial class NativeMeshPayloadService
 
         WarnMissingBones(missingPose, "authoring pose");
         AvatarDefinitionGenerationService.ApplyNativeMeshAvatar(avatarRoot, payload);
-        if (string.IsNullOrEmpty(payload.sourceFbxPath) && !string.IsNullOrEmpty(basePoseFbxPath)) KeepBasePose(avatarRoot, basePoseFbxPath, versionHumanoid);
-        RefreshAvatarSkinnedRenderers(avatarRoot, payload.payloadHash != null && payload.payloadHash.StartsWith("raw:", StringComparison.Ordinal));
+        if (last)
+        {
+            if (string.IsNullOrEmpty(payload.sourceFbxPath) && !string.IsNullOrEmpty(basePoseFbxPath)) KeepBasePose(avatarRoot, basePoseFbxPath, versionHumanoid);
+            RefreshAvatarSkinnedRenderers(avatarRoot, payload.payloadHash != null && payload.payloadHash.StartsWith("raw:", StringComparison.Ordinal));
+        }
         MCBLogger.Log($"[NativeMeshPayload] Applied authoring pose deltas to {applied}/{payload.authoringPoseBones.Count} transforms.");
     }
 
@@ -261,6 +268,7 @@ public static partial class NativeMeshPayloadService
             var sourceRoot = ResolveSourcePoseRoot(payload.sourceFbxPath);
             if (sourceRoot == null) continue;
             var bones = new List<(Transform target, Transform source, NativeMeshPayloadAuthoringPoseBone pose)>();
+            var held = new List<(Transform target, Transform source, NativeMeshPayloadAuthoringPoseBone pose)>();
             var units = payload.units != null && payload.units.Converts ? payload.units : null;
             foreach (var poseBone in payload.authoringPoseBones)
             {
@@ -269,10 +277,25 @@ public static partial class NativeMeshPayloadService
                 if (units != null && units.Depth(poseBone.path) == 0) continue;
                 var target = ResolveAvatarTransform(avatarRoot, poseBone.path);
                 var source = FindTransformByRelativePath(sourceRoot, poseBone.path);
-                if (target != null && source != null) bones.Add((target, source, poseBone));
+                if (target != null && source != null) (HeldFrom(avatarRoot, target, poseBone.path) != null ? held : bones).Add((target, source, poseBone));
             }
-            foreach (var pair in AuthoringPoseUndone(bones, units))
+            var undone = AuthoringPoseUndone(bones, units);
+            foreach (var pair in undone)
                 if (!result.ContainsKey(pair.Key)) result[pair.Key] = pair.Value;
+            // A bone the avatar keeps on its own holder was written through it: undone below the version's parent of it.
+            if (undone.Count > 0)
+                foreach (var (target, source, pose) in held)
+                {
+                    if (result.ContainsKey(target)) continue;
+                    var above = new Holder(HeldFrom(avatarRoot, target, pose.path), target.parent)
+                        .Above(target.localPosition, target.localRotation, target.localScale);
+                    int depth = units != null ? units.Depth(pose.path) : -1;
+                    var (position, rotation, scale) = AuthoringPoseUndone(units != null ? units.Position(depth, source.localPosition) : source.localPosition,
+                        units != null ? units.Rotation(depth, source.localRotation) : source.localRotation, source.localScale, pose,
+                        above.position, above.rotation, above.scale);
+                    ThroughHolder(avatarRoot, target, pose.path, ref position, ref rotation, ref scale);
+                    result[target] = (position, rotation, scale);
+                }
         }
         return result;
     }
@@ -466,13 +489,15 @@ public static partial class NativeMeshPayloadService
 
     /// <summary>
     /// Writes a payload bone's values. A top-level bone's (the armature's) are relative to the avatar's root and placed
-    /// through <see cref="RootPlacement"/>, whatever objects of the person's hold it; any other bone's are its local values.
+    /// through <see cref="RootPlacement"/>, whatever objects of the person's hold it; any other bone's are its local values,
+    /// put through what holds it on the avatar when that is not the version's parent (<see cref="HeldBelow"/>).
     /// False when nothing was written. A payload in the avatar's units (<paramref name="converted"/>) took its armature's
     /// place from the avatar's armature: that one is not written again.
     /// </summary>
     private static bool SetBone(Transform avatarRoot, Transform target, string path, Vector3 position, Quaternion rotation, Vector3 scale, string undo, bool converted)
     {
         if (path.IndexOf('/') < 0) return RootPlacement.Place(avatarRoot, target, position, rotation, scale, undo, converted);
+        ThroughHolder(avatarRoot, target, path, ref position, ref rotation, ref scale);
         Undo.RecordObject(target, undo);
         target.localPosition = position;
         target.localRotation = rotation;
@@ -770,24 +795,56 @@ public static partial class NativeMeshPayloadService
         }
         if (string.IsNullOrWhiteSpace(path)) return avatarRoot;
         string trimmed = path.Trim('/');
-        var owner = avatarRoot.GetComponentInChildren<MyCustomBase>(true);
-        if (owner != null)
+        var skeleton = OwnSkeleton.ForAvatar(avatarRoot);
+        var lookup = skeleton.Lookup ??= new BoneLookup(avatarRoot);
+        if (lookup.Owner != null)
         {
             // A bone MCB created for the version: named so, under the bone its parent path resolves to (the avatar's
             // armature may be named otherwise than the version's, "Armature.004").
             string name = GetLastPathSegment(trimmed);
-            var generated = owner.nativeMeshGeneratedBones.Where(b => b != null && b.name == name && b.transform.IsChildOf(avatarRoot)).Select(b => b.transform).ToList();
-            if (generated.Count > 0)
+            var generated = lookup.Generated(name);
+            if (generated != null)
             {
                 int slash = trimmed.LastIndexOf('/');
                 var parent = slash < 0 ? avatarRoot : ResolveAvatarTransform(avatarRoot, trimmed.Substring(0, slash));
-                var match = generated.FirstOrDefault(b => b.parent == parent);
-                if (match != null) return match;
+                foreach (var bone in generated)
+                    if (bone != null && bone.parent == parent && bone.IsChildOf(avatarRoot)) return bone;
             }
-            var names = OriginalModelNames(owner);
-            if (names != null && !names.Contains(name)) return null;
+            if (lookup.ModelNames != null && !lookup.ModelNames.Contains(name)) return null;
         }
-        return OwnSkeleton.ForAvatar(avatarRoot).ResolveBone(trimmed);
+        return skeleton.ResolveBone(trimmed);
+    }
+
+    /// <summary>
+    /// What finding a version's bone on the avatar reads, once per <see cref="OwnSkeleton.Scope"/>: read again for each bone
+    /// it was most of an install's time (hundreds of bones, each reading the names of hundreds of others).
+    /// </summary>
+    internal sealed class BoneLookup
+    {
+        public readonly MyCustomBase Owner;
+        /// <summary>The names in the avatar's original model; null without one.</summary>
+        public readonly HashSet<string> ModelNames;
+        private Dictionary<string, List<Transform>> generated;
+        private int counted = -1;
+
+        public BoneLookup(Transform avatarRoot)
+        {
+            Owner = avatarRoot.GetComponentInChildren<MyCustomBase>(true);
+            ModelNames = Owner != null ? OriginalModelNames(Owner) : null;
+        }
+
+        /// <summary>The bones MCB added under this name, in the order it added them; null when there are none.</summary>
+        public List<Transform> Generated(string name)
+        {
+            // The install adds bones while it looks others up.
+            if (counted != Owner.nativeMeshGeneratedBones.Count)
+            {
+                counted = Owner.nativeMeshGeneratedBones.Count;
+                generated = Owner.nativeMeshGeneratedBones.Where(b => b != null).GroupBy(b => b.name, StringComparer.Ordinal)
+                    .ToDictionary(g => g.Key, g => g.Select(b => b.transform).ToList(), StringComparer.Ordinal);
+            }
+            return generated.TryGetValue(name, out var bones) ? bones : null;
+        }
     }
 
     // The transform names of the avatar's original model (the bones a version can find on the avatar); null without one.

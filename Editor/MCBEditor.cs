@@ -391,6 +391,10 @@ public class MCBEditor : UnityEditor.Editor
     {
         bool blocked = dependencyInstallerModule != null && dependencyInstallerModule.HasBlockingRequiredDependencies;
         DisplayStyle contentDisplay = blocked ? DisplayStyle.None : DisplayStyle.Flex;
+        // Shown, but nothing can start before it is known that nothing is missing.
+        bool checking = dependencyInstallerModule != null && dependencyInstallerModule.IsChecking;
+        foreach (var host in new VisualElement[] { galleryHost, statusHost, versionHost, avatarOptionsHost, adjustMaterialHost, commentsHost, bottomBarImGuiContainer })
+            host?.SetEnabled(!checking);
 
         if (connectivityHost != null)
         {

@@ -92,6 +92,7 @@ public static class ModeService
         if (!logicReport.IsOk) throw new AvatarProblemException(logicReport.GuidanceMessage);
 
         var enabled = enabledIds != null ? new HashSet<string>(enabledIds, StringComparer.Ordinal) : null;
+        var held = NativeMeshPayloadService.HeldBones(root);
         foreach (var option in config.options)
         {
             if (option == null) continue;
@@ -104,18 +105,18 @@ public static class ModeService
                 if (smr?.sharedMesh == null || smr.sharedMesh.GetBlendShapeIndex(shape.name) < 0)
                     throw new AvatarProblemException($"Mode '{label}': missing blendshape '{shape.mesh}/{shape.name}'.");
             }
-            foreach (var state in option.gameObjects)
+            foreach (string path in option.gameObjects.Select(state => NativeMeshPayloadService.OnAvatar(held, state.path)))
             {
                 if (required)
                 {
-                    try { AvatarPaths.Resolve(root, state.path); }
+                    try { AvatarPaths.Resolve(root, path); }
                     catch (InvalidOperationException ex) { throw new AvatarProblemException($"Mode '{label}': {ex.Message}"); }
                 }
                 else if (config.IsExclusive(option))
                 {
                     // A disabled exclusive option's missing object is already absent, but duplicates are still ambiguous.
-                    if (HasDuplicatePath(root, state.path))
-                        throw new AvatarProblemException($"Mode '{label}': '{state.path}' matches more than one object on this avatar.");
+                    if (HasDuplicatePath(root, path))
+                        throw new AvatarProblemException($"Mode '{label}': '{path}' matches more than one object on this avatar.");
                 }
             }
             foreach (string guid in option.animations)
@@ -145,10 +146,15 @@ public static class ModeService
         return current.Count > 1;
     }
 
-    public static Plan BuildPlan(ModeConfiguration config, ICollection<string> enabled)
+    /// <summary>
+    /// What the modes set, at the paths the avatar has: the version names its bones by its own skeleton's paths, and an avatar
+    /// may keep some on a holder of its own (<see cref="NativeMeshPayloadService.HeldBones"/>).
+    /// </summary>
+    public static Plan BuildPlan(Transform root, ModeConfiguration config, ICollection<string> enabled)
     {
         var plan = new Plan();
         if (config?.options == null) return plan;
+        var held = NativeMeshPayloadService.HeldBones(root);
         foreach (var option in config.options)
         {
             bool on = enabled.Contains(option.id);
@@ -170,11 +176,13 @@ public static class ModeService
                 if (on || exclusive) plan.LockedObjects.Add(path);
             }
             foreach (var shape in option.blendshapes) SetShape(shape.mesh, shape.name, shape.value);
-            foreach (var state in option.gameObjects) SetObject(state.path, state.active);
+            foreach (var state in option.gameObjects) SetObject(NativeMeshPayloadService.OnAvatar(held, state.path), state.active);
             foreach (var clip in option.animations.Select(Clip).Where(c => c != null))
-                foreach (var binding in AnimationUtility.GetCurveBindings(clip))
+                foreach (var authored in AnimationUtility.GetCurveBindings(clip))
                 {
-                    float value = AnimationUtility.GetEditorCurve(clip, binding).Evaluate(0);
+                    float value = AnimationUtility.GetEditorCurve(clip, authored).Evaluate(0);
+                    var binding = authored;
+                    binding.path = NativeMeshPayloadService.OnAvatar(held, authored.path);
                     if (binding.type == typeof(SkinnedMeshRenderer) && binding.propertyName.StartsWith("blendShape.", StringComparison.Ordinal))
                         SetShape(binding.path, binding.propertyName.Substring("blendShape.".Length), value);
                     else if (binding.type == typeof(GameObject) && binding.propertyName == "m_IsActive")
@@ -196,7 +204,7 @@ public static class ModeService
         var root = AvatarPaths.Root(owner);
         var enabled = EnabledIds(owner);
         ValidateTargets(root, config, enabled);
-        var plan = BuildPlan(config, enabled);
+        var plan = BuildPlan(root, config, enabled);
         Undo.RecordObject(owner, "Apply MCB modes");
         // What the modes move or switch: going back compares the person's edits against it.
         var touched = plan.Objects.Keys.Concat(plan.Properties.Keys.Select(b => b.path)).Distinct(StringComparer.Ordinal)
@@ -238,15 +246,30 @@ public static class ModeService
             values[binding] = property.Value ?? original.value;
             if (property.Value.HasValue) fromVersion.Add(binding);
         }
-        // Components a conversion adds (under a turned armature) are kept like the others, to give them back.
-        InAvatarUnits(root, values, fromVersion, binding =>
+        // What a conversion wrote beside what a mode sets (see below) is given back, and is the avatar's own again unless it is written again.
+        var givenBack = new List<ModeOriginalProperty>();
+        foreach (var kept in owner.modeOriginalProperties)
         {
-            var known = owner.modeOriginalProperties.FirstOrDefault(p => Matches(p, binding));
-            if (known != null) return known.value;
-            if (!AnimationUtility.GetFloatValue(root.gameObject, binding, out float current)) return null;
-            owner.modeOriginalProperties.Add(new ModeOriginalProperty { path = binding.path, type = binding.type.AssemblyQualifiedName, property = binding.propertyName, value = current });
-            return current;
-        });
+            var type = Type.GetType(kept.type);
+            if (type == null || plan.Properties.Keys.Any(b => Matches(kept, b))) continue;
+            values[EditorCurveBinding.FloatCurve(kept.path, type, kept.property)] = kept.value;
+            givenBack.Add(kept);
+        }
+        // All that is known from before the modes, while what is given back is let go of below: a turn takes every axis of it.
+        var originals = owner.modeOriginalProperties.ToList();
+        float? Before(EditorCurveBinding binding) => originals.FirstOrDefault(p => Matches(p, binding))?.value
+            ?? TurnBefore(originals, root, binding)
+            ?? (AnimationUtility.GetFloatValue(root.gameObject, binding, out float current) ? current : (float?)null);
+        var written = InAvatarUnits(root, values, fromVersion, Before);
+        owner.modeOriginalProperties.RemoveAll(p => givenBack.Contains(p) && !written.Any(b => Matches(p, b)));
+        // Components a conversion adds (under a turned armature, below a holder) are kept like the others, to give them back.
+        foreach (var binding in written.Where(b => !owner.modeOriginalProperties.Any(p => Matches(p, b))))
+            if (Before(binding) is float before)
+                owner.modeOriginalProperties.Add(new ModeOriginalProperty { path = binding.path, type = binding.type.AssemblyQualifiedName, property = binding.propertyName, value = before });
+        // A bone a mode turns by angles: the quaternion another mode (off) or conversion left would win over them (Write).
+        foreach (var bone in written.Concat(fromVersion).Where(b => b.type == typeof(Transform)).GroupBy(b => b.path))
+            if (bone.Any(b => b.propertyName.StartsWith("localEulerAngles", StringComparison.Ordinal)) && !bone.Any(IsQuaternion))
+                foreach (var binding in values.Keys.Where(b => b.path == bone.Key && IsQuaternion(b)).ToList()) values.Remove(binding);
         Write(root, values, "Apply MCB modes");
         VersionPoseLedgerService.VersionWrites(owner, root, touched, true);
         EditorUtility.SetDirty(owner);
@@ -311,49 +334,139 @@ public static class ModeService
     /// (<see cref="VersionUnitsBuild"/> says why only those). The avatar's own values (what a mode leaves alone) are in its
     /// units already. Under a turned armature one axis of the avatar takes several of the version's, so every axis of such
     /// a bone is written (the components the mode leaves alone at <paramref name="original"/>, the avatar's value from
-    /// before the modes); the bindings added to <paramref name="values"/> for them must be restored like the others.
+    /// before the modes); the same goes for a bone the avatar keeps on a holder of its own
+    /// (<see cref="NativeMeshPayloadService.HeldBones"/>), whose values are put below that holder. Returns every binding it wrote to <paramref name="values"/>: those must be restored like the others.
     /// </summary>
-    internal static void InAvatarUnits(Transform root, Dictionary<EditorCurveBinding, float> values, ICollection<EditorCurveBinding> fromVersion,
+    internal static HashSet<EditorCurveBinding> InAvatarUnits(Transform root, Dictionary<EditorCurveBinding, float> values, ICollection<EditorCurveBinding> fromVersion,
         Func<EditorCurveBinding, float?> original = null)
     {
         var (units, armature) = NativeMeshPayloadService.UnitsOf(root);
-        if (units == null) return;
+        var heldBones = NativeMeshPayloadService.HeldBones(root);
+        var written = new HashSet<EditorCurveBinding>();
+        if (units == null && heldBones.Count == 0) return written;
         string[] position = { "m_LocalPosition.x", "m_LocalPosition.y", "m_LocalPosition.z" };
         string[] rotation = { "m_LocalRotation.x", "m_LocalRotation.y", "m_LocalRotation.z", "m_LocalRotation.w" };
+        string[] euler = { "localEulerAnglesRaw.x", "localEulerAnglesRaw.y", "localEulerAnglesRaw.z" };
+        string[] scale = { "m_LocalScale.x", "m_LocalScale.y", "m_LocalScale.z" };
         foreach (var group in fromVersion.Where(b => b.type == typeof(Transform)).GroupBy(b => b.path).ToList())
         {
             var bone = AvatarPaths.Find(root, group.Key);
-            int depth = NativeMeshPayloadUnits.Depth(armature, bone);
-            if (depth <= 0) continue;
+            var held = bone != null ? heldBones.FirstOrDefault(h => h.Bone == bone) : null;
+            int depth = units == null ? 0 : VersionUnitsBuild.Depth(armature, bone, held);
+            if (depth <= 0 && held == null) continue;
             bool turns = depth == 1 && VersionUnitsBuild.Turns(units);
             float Before(string property, float now)
             {
                 var binding = EditorCurveBinding.FloatCurve(group.Key, typeof(Transform), property);
                 return (original != null ? original(binding) : null) ?? now;
             }
-            var moved = group.Where(b => Array.IndexOf(position, b.propertyName) >= 0).ToList();
+            List<EditorCurveBinding> Set(string[] names) => group.Where(b => Array.IndexOf(names, b.propertyName) >= 0).ToList();
+            void Write(string[] names, List<EditorCurveBinding> set, bool all, Func<int, float> value)
+            {
+                foreach (var b in all ? names.Select(name => EditorCurveBinding.FloatCurve(group.Key, typeof(Transform), name)) : set)
+                {
+                    values[b] = value(Array.IndexOf(names, b.propertyName));
+                    written.Add(b);
+                }
+            }
+
+            if (held != null)
+            {
+                // The pose of the bone the avatar has, as the version sees it; what the mode sets, over it; and back below the holder.
+                var p = bone.localPosition; var r = bone.localRotation; var s = bone.localScale; var a = bone.localEulerAngles;
+                var places = Set(position); var turned = Set(rotation); var angled = Set(euler); var sized = Set(scale);
+                var before = angled.Count > 0 ? Quaternion.Euler(Before(euler[0], a.x), Before(euler[1], a.y), Before(euler[2], a.z))
+                    : new Quaternion(Before(rotation[0], r.x), Before(rotation[1], r.y), Before(rotation[2], r.z), Before(rotation[3], r.w)).normalized;
+                var pose = held.Holder.Above(new Vector3(Before(position[0], p.x), Before(position[1], p.y), Before(position[2], p.z)), before,
+                    new Vector3(Before(scale[0], s.x), Before(scale[1], s.y), Before(scale[2], s.z)));
+                if (depth > 0) pose.position = units.VersionPosition(depth, pose.position);
+                if (turns) pose.rotation = Quaternion.Inverse(units.rotation) * pose.rotation;
+                foreach (var b in places) pose.position[Array.IndexOf(position, b.propertyName)] = values[b];
+                foreach (var b in sized) pose.scale[Array.IndexOf(scale, b.propertyName)] = values[b];
+                if (angled.Count > 0)
+                {
+                    var e = pose.rotation.eulerAngles;
+                    foreach (var b in angled) e[Array.IndexOf(euler, b.propertyName)] = values[b];
+                    pose.rotation = Quaternion.Euler(e);
+                }
+                else if (turned.Count > 0)
+                {
+                    foreach (var b in turned) pose.rotation[Array.IndexOf(rotation, b.propertyName)] = values[b];
+                    pose.rotation = pose.rotation.normalized;
+                }
+                if (depth > 0) pose.position = units.Position(depth, pose.position);
+                if (turns) pose.rotation = units.rotation * pose.rotation;
+                pose = held.Holder.Below(pose.position, pose.rotation, pose.scale);
+                // Under uneven scales a turn changes the scale and the reverse.
+                bool both = !held.Holder.Even && turned.Count + angled.Count + sized.Count > 0;
+                if (places.Count > 0) Write(position, places, true, i => pose.position[i]);
+                if (angled.Count > 0) { var e = pose.rotation.eulerAngles; Write(euler, angled, true, i => e[i]); }
+                if (turned.Count > 0 || both && angled.Count == 0) Write(rotation, turned, true, i => pose.rotation[i]);
+                if (sized.Count > 0 || both) Write(scale, sized, true, i => pose.scale[i]);
+                continue;
+            }
+
+            var moved = Set(position);
             if (moved.Count > 0)
             {
                 var p = bone.localPosition;
-                var local = units.VersionPosition(depth, new Vector3(Before(position[0], p.x), Before(position[1], p.y), Before(position[2], p.z)));
+                var local = new Vector3(Before(position[0], p.x), Before(position[1], p.y), Before(position[2], p.z));
+                local = units.VersionPosition(depth, local);
                 foreach (var b in moved) local[Array.IndexOf(position, b.propertyName)] = values[b];
                 local = units.Position(depth, local);
-                foreach (var b in turns ? position.Select(name => EditorCurveBinding.FloatCurve(group.Key, typeof(Transform), name)) : moved)
-                    values[b] = local[Array.IndexOf(position, b.propertyName)];
+                Write(position, moved, turns, i => local[i]);
             }
-            var turned = group.Where(b => Array.IndexOf(rotation, b.propertyName) >= 0).ToList();
-            if (turns && turned.Count > 0)
+            if (turns)
             {
+                var turn = units.rotation;
                 var r = bone.localRotation;
-                var q = Quaternion.Inverse(units.rotation) * new Quaternion(Before(rotation[0], r.x), Before(rotation[1], r.y), Before(rotation[2], r.z), Before(rotation[3], r.w));
-                var parts = new[] { q.x, q.y, q.z, q.w };
-                foreach (var b in turned) parts[Array.IndexOf(rotation, b.propertyName)] = values[b];
-                q = units.Rotation(depth, new Quaternion(parts[0], parts[1], parts[2], parts[3]));
-                parts = new[] { q.x, q.y, q.z, q.w };
-                for (int i = 0; i < 4; i++) values[EditorCurveBinding.FloatCurve(group.Key, typeof(Transform), rotation[i])] = parts[i];
+                var turned = Set(rotation);
+                if (turned.Count > 0)
+                {
+                    var q = Quaternion.Inverse(turn) * new Quaternion(Before(rotation[0], r.x), Before(rotation[1], r.y), Before(rotation[2], r.z), Before(rotation[3], r.w));
+                    foreach (var b in turned) q[Array.IndexOf(rotation, b.propertyName)] = values[b];
+                    q = turn * q;
+                    Write(rotation, turned, true, i => q[i]);
+                }
+                var angled = Set(euler);
+                if (angled.Count > 0)
+                {
+                    var now = bone.localEulerAngles;
+                    var e = (Quaternion.Inverse(turn) * Quaternion.Euler(Before(euler[0], now.x), Before(euler[1], now.y), Before(euler[2], now.z))).eulerAngles;
+                    foreach (var b in angled) e[Array.IndexOf(euler, b.propertyName)] = values[b];
+                    e = (turn * Quaternion.Euler(e)).eulerAngles;
+                    Write(euler, angled, true, i => e[i]);
+                }
             }
         }
+        return written;
     }
+
+    // A turn from before the modes, kept as angles and asked as a quaternion or the reverse: the one that was kept, as asked. The
+    // bone's turn now may be a mode's.
+    private static float? TurnBefore(List<ModeOriginalProperty> originals, Transform root, EditorCurveBinding binding)
+    {
+        if (binding.type != typeof(Transform)) return null;
+        bool quaternion = IsQuaternion(binding);
+        if (!quaternion && !binding.propertyName.StartsWith("localEulerAngles", StringComparison.Ordinal)) return null;
+        string other = quaternion ? "localEulerAngles" : "m_LocalRotation.";
+        var kept = originals.Where(p => p.path == binding.path && p.property.StartsWith(other, StringComparison.Ordinal) && Type.GetType(p.type) == typeof(Transform)).ToList();
+        var bone = kept.Count > 0 ? AvatarPaths.Find(root, binding.path) : null;
+        if (bone == null) return null;
+        int Axis(string property) => "xyzw".IndexOf(property[property.Length - 1]);
+        if (quaternion)
+        {
+            var angles = bone.localEulerAngles;
+            foreach (var p in kept) angles[Axis(p.property)] = p.value;
+            return Quaternion.Euler(angles)[Axis(binding.propertyName)];
+        }
+        var turn = bone.localRotation;
+        foreach (var p in kept) turn[Axis(p.property)] = p.value;
+        return turn.normalized.eulerAngles[Axis(binding.propertyName)];
+    }
+
+    private static bool IsQuaternion(EditorCurveBinding binding) =>
+        binding.type == typeof(Transform) && binding.propertyName.StartsWith("m_LocalRotation.", StringComparison.Ordinal);
 
     private static bool Matches(ModeOriginalProperty original, EditorCurveBinding binding) =>
         original.path == binding.path && original.property == binding.propertyName && Type.GetType(original.type) == binding.type;

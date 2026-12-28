@@ -40,17 +40,49 @@ using Object = UnityEngine.Object;
 ///   expressed in the hips' frame, which carries the turn). It is linear in q's components, so keys and tangents convert
 ///   exactly too; deeper bones keep their rotations (their parents differ from the version's by a uniform scale only).
 /// - never its scale: a bone's scale applies in its own frame, which the conversion only turns and scales uniformly.
+/// A bone the avatar keeps on a holder of its own (<see cref="NativeMeshPayloadService.HeldBones"/>: Rexouium 1.7's ears, on
+/// "HeadGRP") takes the version's values below that holder instead of below the version's parent of it, on every avatar,
+/// whatever its units: its position (affine, exact), its turn (a left product, exact) and its scale; turn and scale sampled
+/// together under a holder scaled unevenly. Which curves those are is no question: they are at the version's path of the
+/// bone, where the avatar has none. In the version's units already, only the animations of MCB's logic holding such a curve
+/// are copied, and nothing stops the build.
 /// </remarks>
 internal static class VersionUnitsBuild
 {
     private static readonly string[] Positions = { "m_LocalPosition.x", "m_LocalPosition.y", "m_LocalPosition.z" };
     private static readonly string[] Rotations = { "m_LocalRotation.x", "m_LocalRotation.y", "m_LocalRotation.z", "m_LocalRotation.w" };
+    private static readonly string[] Scales = { "m_LocalScale.x", "m_LocalScale.y", "m_LocalScale.z" };
     private static readonly string[] Eulers = { "localEulerAnglesRaw.x", "localEulerAnglesRaw.y", "localEulerAnglesRaw.z" };
     // Keys sampled per second where a curve cannot be converted key for key (weighted keys, a step beside a slope).
     private const float SampleRate = 120f;
 
     private static bool Moves(EditorCurveBinding binding) => binding.type == typeof(Transform) &&
         (Array.IndexOf(Positions, binding.propertyName) >= 0 || Array.IndexOf(Rotations, binding.propertyName) >= 0 || Array.IndexOf(Eulers, binding.propertyName) >= 0);
+
+    private static bool Scaling(EditorCurveBinding binding) => binding.type == typeof(Transform) && Array.IndexOf(Scales, binding.propertyName) >= 0;
+
+    /// <summary>What a bone on a holder of the avatar's own changes in the version's animations of it.</summary>
+    internal sealed class HeldCurves
+    {
+        public readonly NativeMeshPayloadService.HeldBone Held;
+        public readonly bool Moves, Turns, Scales;
+
+        public HeldCurves(NativeMeshPayloadService.HeldBone held)
+        {
+            Held = held;
+            Moves = new[] { Vector3.zero, Vector3.right, Vector3.up, Vector3.forward }.Any(p => (held.Holder.Below(p) - p).magnitude > 1e-6f);
+            Turns = Quaternion.Angle(held.Holder.Rotation, Quaternion.identity) > .01f;
+            Scales = (held.Holder.Scale - Vector3.one).magnitude > 1e-5f;
+        }
+
+        // Under a holder scaled unevenly a turn changes the bone's scale and the reverse.
+        public bool Changes(EditorCurveBinding binding) => Scaling(binding) ? Scales || !Held.Holder.Even
+            : VersionUnitsBuild.Moves(binding) && (Array.IndexOf(Positions, binding.propertyName) >= 0 ? Moves : Turns || !Held.Holder.Even);
+    }
+
+    /// <summary>How deep the version has a bone under the armature (<see cref="NativeMeshPayloadUnits.Depth"/>), whatever holds it on the avatar.</summary>
+    internal static int Depth(Transform armature, Transform bone, NativeMeshPayloadService.HeldBone held) =>
+        held != null ? NativeMeshPayloadUnits.Depth(armature, held.From) + 1 : NativeMeshPayloadUnits.Depth(armature, bone);
 
     // ---- Whose the animations are ----
 
@@ -102,11 +134,25 @@ internal static class VersionUnitsBuild
 
     // ---- The build step ----
 
-    /// <summary>On the build copy, before VRCFury: the version's animations it uses, swapped for copies in its armature's units.</summary>
+    /// <summary>
+    /// On the build copy, before VRCFury: the version's animations it uses, swapped for copies in its armature's units and below
+    /// what holds the bones on this avatar.
+    /// </summary>
     public static void ConvertBeforeBuild(GameObject avatar)
     {
         var (units, armature) = NativeMeshPayloadService.UnitsOf(avatar.transform);
-        if (units == null || armature == null) return;
+        if (armature == null) units = null;
+        var held = NativeMeshPayloadService.HeldBones(avatar.transform).Select(h => new HeldCurves(h)).ToList();
+        if (units == null)
+        {
+            if (!held.Any(h => h.Moves || h.Turns || h.Scales)) return;
+            var below = new Swap(avatar.transform, held);
+            below.Run();
+            if (below.Report.Converted.Count > 0)
+                MCBLogger.Log("[MCB] " + below.Report.Converted.Count + " of the version's animations move bones your avatar keeps on its own holder: put below it for this build ("
+                    + string.Join(", ", below.Report.Converted.Distinct()) + ").");
+            return;
+        }
         var owner = avatar.GetComponentInChildren<MyCustomBase>(true);
         var guids = VersionGuids(VersionFolder(owner));
         if (guids.Count == 0)
@@ -119,7 +165,7 @@ internal static class VersionUnitsBuild
                 : path.EndsWith(".controller", StringComparison.OrdinalIgnoreCase) ? AssetDatabase.LoadAllAssetsAtPath(path).OfType<AnimationClip>().ToArray()
                 : Array.Empty<AnimationClip>())
             .Where(clip => clip != null);
-        var swap = new Swap(avatar.transform, armature, units, asset => IsAsset(asset, guids), shipped);
+        var swap = new Swap(avatar.transform, armature, units, asset => IsAsset(asset, guids), shipped, held);
         swap.Run();
         if (swap.Report.Converted.Count > 0)
             MCBLogger.Log("[MCB] " + swap.Report.Converted.Count + " of the version's animations were put in your avatar's armature units for this build ("
@@ -144,12 +190,15 @@ internal static class VersionUnitsBuild
     {
         private readonly Transform avatar, armature;
         private readonly NativeMeshPayloadUnits units;
+        private List<HeldCurves> held;
+        private List<NativeMeshPayloadService.HeldBone> heldBones;
+        private Dictionary<string, HeldCurves> heldAt;
         private readonly Func<Object, bool> isVersion;
         private readonly Dictionary<Object, Object> swapped = new Dictionary<Object, Object>();
         private readonly Dictionary<AnimationClip, Func<string, Transform>> resolvers = new Dictionary<AnimationClip, Func<string, Transform>>();
         private readonly Dictionary<AnimationClip, bool> clipIsVersion = new Dictionary<AnimationClip, bool>();
         private readonly HashSet<string> names;
-        private readonly HashSet<string> versionCurves = new HashSet<string>(StringComparer.Ordinal), otherCurves = new HashSet<string>(StringComparer.Ordinal);
+        private readonly HashSet<string> versionCurves = new HashSet<string>(StringComparer.Ordinal), otherCurves = new HashSet<string>(StringComparer.Ordinal), otherAtVersionPath = new HashSet<string>(StringComparer.Ordinal);
         // The armature's bones by name: where a path whose start a tool renamed is looked up.
         private readonly Dictionary<string, List<Transform>> bonesByName;
         // The version's own clips, and the person's (assets the avatar holds that are not the version's): what a copy a tool
@@ -161,9 +210,13 @@ internal static class VersionUnitsBuild
 
         /// <param name="isVersion">Whether an asset is one of the version's.</param>
         /// <param name="shipped">The version's own clips: their curves tell an animation that is no asset any more.</param>
-        public Swap(Transform avatar, Transform armature, NativeMeshPayloadUnits units, Func<Object, bool> isVersion, IEnumerable<AnimationClip> shipped)
+        /// <param name="units">The avatar's units.</param>
+        /// <param name="held">The bones the avatar keeps on holders of its own.</param>
+        public Swap(Transform avatar, Transform armature, NativeMeshPayloadUnits units, Func<Object, bool> isVersion, IEnumerable<AnimationClip> shipped,
+            List<HeldCurves> held = null)
         {
             this.avatar = avatar; this.armature = armature; this.units = units; this.isVersion = isVersion;
+            SetHeld(held);
             bonesByName = armature.GetComponentsInChildren<Transform>(true).Where(t => t != armature).GroupBy(t => t.name, StringComparer.Ordinal)
                 .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.Ordinal);
             names = new HashSet<string>(bonesByName.Keys, StringComparer.Ordinal);
@@ -171,12 +224,41 @@ internal static class VersionUnitsBuild
         }
 
         /// <summary>
+        /// On an avatar in the version's units: only the animations of MCB's logic with a curve at the version's path of a bone
+        /// the avatar holds elsewhere, which its path alone says. Nothing is compared, and nothing stops the build.
+        /// </summary>
+        public Swap(Transform avatar, List<HeldCurves> held)
+        {
+            this.avatar = avatar;
+            SetHeld(held);
+            isVersion = asset => asset is AnimationClip clip && AnimationUtility.GetCurveBindings(clip).Any(b => HeldAt(b.path)?.Changes(b) == true);
+        }
+
+        private void SetHeld(List<HeldCurves> bones)
+        {
+            held = bones ?? new List<HeldCurves>();
+            heldBones = held.Select(h => h.Held).ToList();
+            heldAt = held.ToDictionary(h => h.Held.VersionPath, StringComparer.Ordinal);
+        }
+
+        private HeldCurves HeldAt(string versionPath) => versionPath != null && heldAt.TryGetValue(versionPath, out var bone) ? bone : null;
+
+        // The bone at the version's path, wherever the avatar has it: held elsewhere, or under one that is.
+        private Transform AtVersionPath(string path)
+        {
+            string there = NativeMeshPayloadService.OnAvatar(heldBones, path);
+            return there == path ? null : avatar.Find(there);
+        }
+
+        /// <summary>
         /// The curves a clip has on the armature's bones, each as its bone and property (<see cref="Key"/>) and every number
         /// of its keys, exactly.
         /// </summary>
-        private IEnumerable<string> Curves(AnimationClip clip)
+        private IEnumerable<string> Curves(AnimationClip clip) => Curves(clip, OnBones(clip));
+
+        private IEnumerable<string> Curves(AnimationClip clip, IEnumerable<EditorCurveBinding> bindings)
         {
-            foreach (var binding in OnBones(clip))
+            foreach (var binding in bindings)
             {
                 var curve = AnimationUtility.GetEditorCurve(clip, binding);
                 var text = new StringBuilder(Key(clip, binding)).Append('|').Append((int)curve.preWrapMode).Append('|').Append((int)curve.postWrapMode);
@@ -189,9 +271,22 @@ internal static class VersionUnitsBuild
 
         private static string Leaf(string path) => (path ?? "").Substring((path ?? "").LastIndexOf('/') + 1);
 
-        // A clip's curves on the armature's bones.
-        private IEnumerable<EditorCurveBinding> OnBones(AnimationClip clip) =>
-            AnimationUtility.GetCurveBindings(clip).Where(Moves).Where(b => names.Contains(Leaf(b.path)));
+        // Whether a curve names a held bone where the avatar has it, below its holder: the version does not know that path.
+        private bool AtHeldPath(AnimationClip clip, EditorCurveBinding binding)
+        {
+            if (held.Count == 0 || !(Bone(clip, binding.path) is Transform bone) || !held.Any(h => h.Held.Bone == bone)) return false;
+            var steps = binding.path.Split('/');
+            return steps.Length > 1 && bone.parent != null && steps[steps.Length - 2] == bone.parent.name;
+        }
+
+        // A clip's curves on the armature's bones that the conversion changes: what tells whose a copy is. Of a clip with no move
+        // or turn, the scales a holder changes (next to moves, a scale of 1 is anyone's and tells nothing).
+        private IEnumerable<EditorCurveBinding> OnBones(AnimationClip clip)
+        {
+            var on = AnimationUtility.GetCurveBindings(clip).Where(b => names.Contains(Leaf(b.path))).ToList();
+            var moves = on.Where(Moves).ToList();
+            return moves.Count > 0 ? moves : on.Where(b => Scaling(b) && Bone(clip, b.path) is Transform bone && held.Any(h => h.Held.Bone == bone && h.Changes(b)));
+        }
 
         /// <summary>
         /// The bone and property a curve moves: the bone found where the clip is used (VRCFury and path fixes rename the paths
@@ -209,6 +304,7 @@ internal static class VersionUnitsBuild
         private Transform Bone(AnimationClip clip, string path)
         {
             var found = resolvers.TryGetValue(clip, out var resolve) ? resolve(path) : avatar.Find(path);
+            if (found == null) found = AtVersionPath(path);
             if (found != null) return found;
             var steps = (path ?? "").Split('/');
             if (!bonesByName.TryGetValue(steps[steps.Length - 1], out var named)) return null;
@@ -232,11 +328,15 @@ internal static class VersionUnitsBuild
             foreach (var source in AnimationPaths.Sources(avatar.gameObject))
                 foreach (var clip in Clips(source.Asset))
                     if (!resolvers.ContainsKey(clip)) resolvers[clip] = Resolver(source.Root, source.WalksUp);
-            versionCurves.UnionWith(versionClips.SelectMany(Curves));
-            foreach (var clip in resolvers.Keys.Where(c => !string.IsNullOrEmpty(AssetDatabase.GetAssetPath(c)) && !isVersion(c)))
+            if (units != null)
             {
-                otherCurves.UnionWith(Curves(clip));
-                otherClips.Add(clip);
+                versionCurves.UnionWith(versionClips.SelectMany(Curves));
+                foreach (var clip in resolvers.Keys.Where(c => !string.IsNullOrEmpty(AssetDatabase.GetAssetPath(c)) && !isVersion(c)))
+                {
+                    otherCurves.UnionWith(Curves(clip));
+                    otherAtVersionPath.UnionWith(Curves(clip, OnBones(clip).Where(b => !AtHeldPath(clip, b))));
+                    otherClips.Add(clip);
+                }
             }
             var references = new List<(Component component, string path, Object value)>();
             foreach (var component in Holders())
@@ -260,7 +360,7 @@ internal static class VersionUnitsBuild
                     Point(reference.component, reference.path, copy);
                     assigned.Add(reference);
                 }
-                FailSafe();
+                if (units != null) FailSafe();
             }
             catch
             {
@@ -312,7 +412,8 @@ internal static class VersionUnitsBuild
 
         // The components that can hold animations: everything but transforms, renderers and mesh filters, and MCB's own
         // record of the install (its modes are put in the avatar's units where they are applied).
-        private IEnumerable<Component> Holders() => avatar.GetComponentsInChildren<Component>(true)
+        private IEnumerable<Component> Holders() => (units != null ? avatar.GetComponentsInChildren<Component>(true)
+                : McbLogicHealth.DirectLogicRoots(avatar).SelectMany(logic => logic.GetComponentsInChildren<Component>(true)))
             .Where(c => c != null && !(c is Transform) && !(c is Renderer) && !(c is MeshFilter) && !(c is MyCustomBase));
 
         private static IEnumerable<AnimationClip> Clips(Object asset)
@@ -360,12 +461,14 @@ internal static class VersionUnitsBuild
         {
             if (clipIsVersion.TryGetValue(clip, out bool known)) return known;
             bool result;
-            if (!string.IsNullOrEmpty(AssetDatabase.GetAssetPath(clip))) result = isVersion(clip);
+            if (units == null || !string.IsNullOrEmpty(AssetDatabase.GetAssetPath(clip))) result = isVersion(clip);
             else
             {
                 var curves = Curves(clip).ToList();
                 bool any = curves.Any(versionCurves.Contains), all = any && curves.All(versionCurves.Contains);
-                if (all && curves.All(otherCurves.Contains))
+                // The same numbers in both: where the paths have a held bone still tells them apart.
+                if (all && curves.All(otherCurves.Contains) && OnBones(clip).Any(b => AtHeldPath(clip, b))) return clipIsVersion[clip] = false;
+                if (all && curves.All(otherAtVersionPath.Contains))
                     throw Unclear(clip, $"its curve on '{Bone(curves[0])}' is the version's and your own animation's alike");
                 // Every curve exact or within the shape of one version animation (a tool changed one key slightly): the version's.
                 result = all || curves.Count > 0 && ByShape(clip);
@@ -415,9 +518,14 @@ internal static class VersionUnitsBuild
         private HashSet<string> Plan(AnimationClip clip)
         {
             var result = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var binding in AnimationUtility.GetCurveBindings(clip).Where(Moves))
+            foreach (var binding in AnimationUtility.GetCurveBindings(clip).Where(b => Moves(b) || Scaling(b)))
             {
-                int depth = NativeMeshPayloadUnits.Depth(armature, avatar.Find(binding.path));
+                var bone = avatar.Find(binding.path);
+                if (bone == null) bone = AtVersionPath(binding.path);
+                var on = HeldAt(binding.path);
+                if (on?.Changes(binding) == true) result.Add(Key(clip, binding) + "|" + on.Held.VersionPath);
+                if (!Moves(binding)) continue;
+                int depth = VersionUnitsBuild.Depth(armature, bone, on?.Held);
                 if (depth <= 0) continue;
                 bool position = Array.IndexOf(Positions, binding.propertyName) >= 0;
                 if (!position && !(depth == 1 && Turns(units))) continue;
@@ -506,7 +614,11 @@ internal static class VersionUnitsBuild
                     made.Add(copy);
                     copy.name = clip.name;
                     resolvers.TryGetValue(clip, out var resolve);
-                    Convert(resolve ?? (path => avatar.Find(path)), armature, units, copy, Report);
+                    Convert(path =>
+                    {
+                        var bone = resolve != null ? resolve(path) : avatar.Find(path);
+                        return bone != null ? bone : AtVersionPath(path);
+                    }, armature, units, copy, Report, HeldAt);
                     result = copy;
                     break;
                 }
@@ -548,28 +660,51 @@ internal static class VersionUnitsBuild
 
     /// <summary>
     /// Converts every bone curve of one of the version's clips (a copy) to the avatar's units: positions under the armature,
-    /// the turns of the bones right under it when the armature is turned. <paramref name="resolve"/> finds the object a
-    /// path names. True when it changed any.
+    /// the turns of the bones right under it when the armature is turned; and puts those of the bones <paramref name="held"/>
+    /// tells (by the version's path) below what holds them. <paramref name="resolve"/> finds the object a path names. True when it changed any.
     /// </summary>
-    internal static bool Convert(Func<string, Transform> resolve, Transform armature, NativeMeshPayloadUnits units, AnimationClip clip, Report report)
+    internal static bool Convert(Func<string, Transform> resolve, Transform armature, NativeMeshPayloadUnits units, AnimationClip clip, Report report,
+        Func<string, HeldCurves> held = null)
     {
         bool changed = false, sampled = false;
-        foreach (var group in AnimationUtility.GetCurveBindings(clip).Where(Moves).GroupBy(b => b.path).ToList())
+        foreach (var group in AnimationUtility.GetCurveBindings(clip).Where(b => Moves(b) || Scaling(b)).GroupBy(b => b.path).ToList())
         {
             var bone = resolve(group.Key);
-            int depth = NativeMeshPayloadUnits.Depth(armature, bone);
-            if (depth <= 0) continue;
+            if (bone == null) continue;
+            var on = held?.Invoke(group.Key);
+            int depth = units != null ? Depth(armature, bone, on?.Held) : 0;
             var position = group.Where(b => Array.IndexOf(Positions, b.propertyName) >= 0).ToList();
-            var rotation = group.Where(b => Array.IndexOf(Positions, b.propertyName) < 0).ToList();
-            if (position.Count > 0)
+            var rotation = group.Where(b => Array.IndexOf(Rotations, b.propertyName) >= 0 || Array.IndexOf(Eulers, b.propertyName) >= 0).ToList();
+            if (position.Count > 0 && (depth > 0 || on != null && on.Moves))
             {
-                sampled |= ConvertPositions(clip, position, depth, units, bone.localPosition);
+                sampled |= ConvertPositions(clip, position, depth, units, bone.localPosition, on?.Held.Holder);
                 changed = true;
             }
-            // Only the hips' turns change, and only under a turned armature.
-            if (depth == 1 && Turns(units) && rotation.Count > 0)
+            // Of the armature's units only the hips' turns change, and only under a turned armature.
+            var turn = depth == 1 && Turns(units) ? units.rotation : Quaternion.identity;
+            bool turns = depth == 1 && Turns(units) || on != null && on.Turns;
+            if (on != null && on.Turns) turn = Quaternion.Inverse(on.Held.Holder.Rotation) * turn;
+            var scales = group.Where(Scaling).ToList();
+            if (on != null && !on.Held.Holder.Even && rotation.Count + scales.Count > 0)
             {
-                sampled |= ConvertRotations(clip, rotation, units, bone.localRotation);
+                ConvertUnevenly(clip, rotation, scales, depth == 1 && Turns(units) ? units.rotation : Quaternion.identity, on.Held.Holder, bone);
+                changed = sampled = true;
+                continue;
+            }
+            if (turns && rotation.Count > 0)
+            {
+                sampled |= ConvertRotations(clip, rotation, turn, bone.localRotation, on != null);
+                changed = true;
+            }
+            if (on == null || !on.Scales || scales.Count == 0) continue;
+            for (int axis = 0; axis < 3; axis++)
+            {
+                float by = on.Held.Holder.Scale[axis];
+                if (by == 0f) continue;
+                var own = scales.Where(b => b.propertyName == Scales[axis]).ToList();
+                // Unity plays a size a clip leaves out at 1: said, as 1 below the holder is another size.
+                if (own.Count > 0) ScaleKeys(clip, own[0], 1f / by, 0f);
+                else AnimationUtility.SetEditorCurve(clip, EditorCurveBinding.FloatCurve(group.Key, typeof(Transform), Scales[axis]), AnimationCurve.Constant(0f, Mathf.Max(clip.length, 1f / 60f), 1f / by));
                 changed = true;
             }
         }
@@ -578,49 +713,101 @@ internal static class VersionUnitsBuild
         return changed;
     }
 
+    // Under a holder scaled unevenly a bone's turn changes its scale and the reverse: both sampled, together.
+    private static void ConvertUnevenly(AnimationClip clip, List<EditorCurveBinding> rotation, List<EditorCurveBinding> scales, Quaternion turn,
+        NativeMeshPayloadService.Holder holder, Transform bone)
+    {
+        var rest = holder.Above(bone.localPosition, bone.localRotation, bone.localScale);
+        var restTurn = Quaternion.Inverse(turn) * rest.rotation;
+        AnimationCurve[] Curves(string[] names, List<EditorCurveBinding> of) => names.Select(name =>
+        {
+            var found = of.Where(b => b.propertyName == name).ToList();
+            return found.Count > 0 ? AnimationUtility.GetEditorCurve(clip, found[0]) : null;
+        }).ToArray();
+        var angles = Curves(Eulers, rotation); var turns = Curves(Rotations, rotation); var sizes = Curves(Scales, scales);
+        var times = Times(angles.Concat(turns).Concat(sizes), sample: true);
+        var result = Enumerable.Range(0, 7).Select(_ => new AnimationCurve()).ToArray();
+        var previous = Quaternion.identity;
+        for (int n = 0; n < times.Count; n++)
+        {
+            float t = times[n];
+            var q = restTurn;
+            if (angles.Any(c => c != null))
+            {
+                var e = Vector3.zero;
+                for (int i = 0; i < 3; i++) if (angles[i] != null) e[i] = angles[i].Evaluate(t);
+                q = Quaternion.Euler(e);
+            }
+            else if (turns.Any(c => c != null)) for (int i = 0; i < 4; i++) q[i] = turns[i] != null ? turns[i].Evaluate(t) : 0f;
+            // The clip's own values where it has any (a size it leaves out is played at 1), else where the bone rests.
+            var size = rest.scale;
+            if (sizes.Any(c => c != null)) for (int i = 0; i < 3; i++) size[i] = sizes[i] != null ? sizes[i].Evaluate(t) : 1f;
+            var below = holder.Below(Vector3.zero, turn * q.normalized, size);
+            var there = below.rotation;
+            if (n > 0 && Quaternion.Dot(there, previous) < 0f) there = new Quaternion(-there.x, -there.y, -there.z, -there.w);
+            previous = there;
+            for (int i = 0; i < 4; i++) result[i].AddKey(new Keyframe(t, there[i]));
+            for (int i = 0; i < 3; i++) result[4 + i].AddKey(new Keyframe(t, below.scale[i]));
+        }
+        string path = rotation.Concat(scales).First().path;
+        foreach (var binding in rotation.Concat(scales)) AnimationUtility.SetEditorCurve(clip, binding, null);
+        for (int i = 0; i < 7; i++)
+        {
+            Linear(result[i]);
+            AnimationUtility.SetEditorCurve(clip, EditorCurveBinding.FloatCurve(path, typeof(Transform), i < 4 ? Rotations[i] : Scales[i - 4]), result[i]);
+        }
+    }
+
+    // Exact for any key.
+    private static void ScaleKeys(AnimationClip clip, EditorCurveBinding binding, float factor, float offset)
+    {
+        var curve = AnimationUtility.GetEditorCurve(clip, binding);
+        var keys = curve.keys;
+        for (int i = 0; i < keys.Length; i++)
+        {
+            keys[i].value = keys[i].value * factor + offset;
+            keys[i].inTangent *= factor;
+            keys[i].outTangent *= factor;
+        }
+        curve.keys = keys;
+        AnimationUtility.SetEditorCurve(clip, binding, curve);
+    }
+
     internal static bool Turns(NativeMeshPayloadUnits units) => units.rotation.x != 0f || units.rotation.y != 0f || units.rotation.z != 0f;
 
-    /// <summary>A bone's position curves to the avatar's units; true when sampled.</summary>
-    private static bool ConvertPositions(AnimationClip clip, List<EditorCurveBinding> bindings, int depth, NativeMeshPayloadUnits units, Vector3 rest)
+    /// <summary>A bone's position curves to the avatar's units (<paramref name="depth"/> above 0) and below its holder; true when sampled.</summary>
+    private static bool ConvertPositions(AnimationClip clip, List<EditorCurveBinding> bindings, int depth, NativeMeshPayloadUnits units, Vector3 rest,
+        NativeMeshPayloadService.Holder holder)
     {
-        if (depth > 1 || !Turns(units))
+        if (holder == null && (depth > 1 || !Turns(units)))
         {
-            // Each axis on its own: scaled, and moved by the conversion's place at the hips. Exact for any key.
-            foreach (var binding in bindings)
-            {
-                int axis = Array.IndexOf(Positions, binding.propertyName);
-                var curve = AnimationUtility.GetEditorCurve(clip, binding);
-                float offset = depth == 1 ? units.position[axis] : 0f;
-                var keys = curve.keys;
-                for (int i = 0; i < keys.Length; i++)
-                {
-                    keys[i].value = keys[i].value * units.factor + offset;
-                    keys[i].inTangent *= units.factor;
-                    keys[i].outTangent *= units.factor;
-                }
-                curve.keys = keys;
-                AnimationUtility.SetEditorCurve(clip, binding, curve);
-            }
+            // Each axis on its own: scaled, and moved by the conversion's place at the hips.
+            foreach (var binding in bindings) ScaleKeys(clip, binding, units.factor, depth == 1 ? units.position[Array.IndexOf(Positions, binding.propertyName)] : 0f);
             return false;
         }
-        // The hips under a turned armature: x' = p + f·R(r)·x.
+        // The hips under a turned armature: x' = p + f·R(r)·x; then below the holder.
         var m = new float[3, 3];
         for (int j = 0; j < 3; j++)
         {
-            var column = units.rotation * (Unit(j) * units.factor);
+            var column = depth > 0 ? units.Offset(depth, Unit(j)) : Unit(j);
+            if (holder != null) column = holder.DirectionBelow(column);
             for (int i = 0; i < 3; i++) m[i, j] = column[i];
         }
-        var versionRest = units.VersionPosition(1, rest);
-        return Rewrite(clip, bindings[0].path, Positions, bindings, m, new[] { units.position.x, units.position.y, units.position.z },
-            new[] { versionRest.x, versionRest.y, versionRest.z });
+        var offset = depth > 0 ? units.Position(depth, Vector3.zero) : Vector3.zero;
+        // Unity plays an axis a clip leaves out at 0: below a holder that 0 is a place like any other.
+        var versionRest = holder != null ? Vector3.zero : depth > 0 ? units.VersionPosition(depth, rest) : rest;
+        if (holder != null) offset = holder.Below(offset);
+        return Rewrite(clip, bindings[0].path, Positions, bindings, m, new[] { offset.x, offset.y, offset.z },
+            new[] { versionRest.x, versionRest.y, versionRest.z }, all: holder != null);
     }
 
     private static Vector3 Unit(int axis) => axis == 0 ? Vector3.right : axis == 1 ? Vector3.up : Vector3.forward;
 
-    /// <summary>The hips' rotation curves under a turned armature: q' = r·q; true when sampled.</summary>
-    private static bool ConvertRotations(AnimationClip clip, List<EditorCurveBinding> bindings, NativeMeshPayloadUnits units, Quaternion rest)
+    /// <summary>A bone's rotation curves under another parent (the hips' under a turned armature, a held bone's under its holder): q' = r·q; true when sampled.</summary>
+    private static bool ConvertRotations(AnimationClip clip, List<EditorCurveBinding> bindings, Quaternion turn, Quaternion rest, bool all)
     {
-        var versionRest = Quaternion.Inverse(units.rotation) * rest;
+        // As for positions: a component the clip leaves out is played at 0.
+        var versionRest = all ? new Quaternion(0f, 0f, 0f, 0f) : Quaternion.Inverse(turn) * rest;
         string path = bindings[0].path;
         var eulers = bindings.Where(b => Array.IndexOf(Eulers, b.propertyName) >= 0).ToList();
         if (eulers.Count > 0)
@@ -628,7 +815,7 @@ internal static class VersionUnitsBuild
             // Euler curves interpolate angles: their turned values are no linear map of them. Sampled into quaternion
             // curves (with the quaternion curves the clip may have beside them, which then also come from the samples).
             var curves = eulers.ToDictionary(b => Array.IndexOf(Eulers, b.propertyName), b => AnimationUtility.GetEditorCurve(clip, b));
-            var restEuler = versionRest.eulerAngles;
+            var restEuler = all ? Vector3.zero : versionRest.eulerAngles;
             var times = Times(curves.Values, sample: true);
             var result = Enumerable.Range(0, 4).Select(_ => new AnimationCurve()).ToArray();
             var previous = Quaternion.identity;
@@ -637,7 +824,7 @@ internal static class VersionUnitsBuild
                 float t = times[n];
                 var e = new Vector3(curves.TryGetValue(0, out var x) ? x.Evaluate(t) : restEuler.x,
                     curves.TryGetValue(1, out var y) ? y.Evaluate(t) : restEuler.y, curves.TryGetValue(2, out var z) ? z.Evaluate(t) : restEuler.z);
-                var q = units.rotation * Quaternion.Euler(e);
+                var q = turn * Quaternion.Euler(e);
                 if (n > 0 && Quaternion.Dot(q, previous) < 0f) q = new Quaternion(-q.x, -q.y, -q.z, -q.w);
                 previous = q;
                 for (int c = 0; c < 4; c++) result[c].AddKey(new Keyframe(t, q[c]));
@@ -655,18 +842,19 @@ internal static class VersionUnitsBuild
         for (int j = 0; j < 4; j++)
         {
             var unit = new Quaternion(j == 0 ? 1 : 0, j == 1 ? 1 : 0, j == 2 ? 1 : 0, j == 3 ? 1 : 0);
-            var column = units.rotation * unit;
+            var column = turn * unit;
             for (int i = 0; i < 4; i++) m[i, j] = column[i];
         }
-        return Rewrite(clip, path, Rotations, bindings, m, new float[4], new[] { versionRest.x, versionRest.y, versionRest.z, versionRest.w });
+        return Rewrite(clip, path, Rotations, bindings, m, new float[4], new[] { versionRest.x, versionRest.y, versionRest.z, versionRest.w }, all);
     }
 
     /// <summary>
     /// Replaces the curves of <paramref name="properties"/> on <paramref name="path"/> by out = m·in + offset, the
     /// components the clip does not animate taken constant at <paramref name="rest"/>. Writes every output component that
-    /// depends on an animated one and removes the others; true when it had to sample.
+    /// depends on an animated one (<paramref name="all"/>: every one, as Unity plays a component a clip leaves out at 0, which
+    /// is another place below another parent) and removes the others; true when it had to sample.
     /// </summary>
-    private static bool Rewrite(AnimationClip clip, string path, string[] properties, List<EditorCurveBinding> bindings, float[,] m, float[] offset, float[] rest)
+    private static bool Rewrite(AnimationClip clip, string path, string[] properties, List<EditorCurveBinding> bindings, float[,] m, float[] offset, float[] rest, bool all = false)
     {
         int count = properties.Length;
         var sources = new AnimationCurve[count];
@@ -676,7 +864,7 @@ internal static class VersionUnitsBuild
         var write = new bool[count];
         for (int i = 0; i < count; i++)
             for (int j = 0; j < count; j++)
-                if (sources[j] != null && Mathf.Abs(m[i, j]) > largest * 1e-6f) write[i] = true;
+                if (sources[j] != null && (all || Mathf.Abs(m[i, j]) > largest * 1e-6f)) write[i] = true;
         var result = Combine(sources, rest, m, offset, write, out bool sampled);
         foreach (var binding in bindings) AnimationUtility.SetEditorCurve(clip, binding, null);
         for (int i = 0; i < count; i++)
@@ -746,14 +934,19 @@ internal static class VersionUnitsBuild
             yield return (keys[i].time, keys[i + 1].time, float.IsInfinity(keys[i].outTangent) || float.IsInfinity(keys[i + 1].inTangent));
     }
 
-    // Every input's key times; with sample, also SampleRate a second between the first and the last.
+    // How long before a step its value is sampled: the straight line to the new one is over within it, shorter than any frame.
+    private const float BeforeStep = 1e-4f;
+
+    // Every input's key times; with sample, also SampleRate a second between the first and the last, and just before each step.
     private static List<float> Times(IEnumerable<AnimationCurve> curves, bool sample)
     {
-        var times = new SortedSet<float>(curves.Where(c => c != null).SelectMany(c => c.keys.Select(k => k.time)));
+        var present = curves.Where(c => c != null).ToList();
+        var times = new SortedSet<float>(present.SelectMany(c => c.keys.Select(k => k.time)));
         if (sample && times.Count > 1)
         {
             float first = times.Min, last = times.Max;
             for (int n = 1; first + n / SampleRate < last; n++) times.Add(first + n / SampleRate);
+            foreach (var step in present.SelectMany(Segments).Where(s => s.stepped && s.end - s.start > BeforeStep)) times.Add(step.end - BeforeStep);
         }
         return times.ToList();
     }

@@ -434,12 +434,21 @@ public static partial class NativeMeshPayloadService
     /// <summary>Bone position offsets (path to offset, in the version's units) in the units of the avatar's armature.</summary>
     internal static void OffsetsInAvatarUnits(Transform avatarRoot, Dictionary<string, Vector3> offsets)
     {
+        // A bone the avatar keeps on its own holder, and what is under it, is animated at its path there. In the avatar's units
+        // where the version has it first; then, the bone itself, below that holder.
+        var held = HeldBones(avatarRoot);
         var (units, armature) = UnitsOf(avatarRoot);
-        if (units == null) return;
-        foreach (var path in offsets.Keys.ToList())
+        foreach (string path in offsets.Keys.ToList())
         {
-            int depth = NativeMeshPayloadUnits.Depth(armature, AvatarPaths.Find(avatarRoot, path));
-            if (depth > 0) offsets[path] = units.Offset(depth, offsets[path]);
+            string there = OnAvatar(held, path);
+            var on = held.FirstOrDefault(h => h.VersionPath == path);
+            if (there != path && offsets.ContainsKey(there)) continue;
+            var offset = offsets[path];
+            int depth = units == null ? 0 : VersionUnitsBuild.Depth(armature, AvatarPaths.Find(avatarRoot, there), on);
+            if (depth > 0) offset = units.Offset(depth, offset);
+            if (on != null) offset = on.Holder.DirectionBelow(offset);
+            offsets.Remove(path);
+            offsets[there] = offset;
         }
     }
 }

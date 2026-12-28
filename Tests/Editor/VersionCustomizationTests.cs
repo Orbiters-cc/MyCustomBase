@@ -60,6 +60,418 @@ public class VersionCustomizationTests
 
     private readonly List<Object> owned = new List<Object>();
 
+    // Rexouium 1.7 hangs the ears on "HeadGRP" (a child of the head its face tracking moves); a version made on 1.6 has them
+    // on the head.
+    [Test] public void ABoneOnAHolderTheVersionDoesNotKnowStaysThereWithTheVersionsPose()
+    {
+        var avatar = Own(new GameObject("Avatar")); var owner = avatar.AddComponent<MyCustomBase>();
+        var head = Child(avatar.transform, "Head");
+        var holder = Child(head, "HeadGRP"); holder.localPosition = new Vector3(0, .1f, 0); holder.localRotation = Quaternion.Euler(20, 0, 0); holder.localScale = Vector3.one * 2;
+        var ear = Child(holder, "Ear"); var neck = Child(head, "Neck"); var extra = Child(neck, "Extra");
+        var body = Child(avatar.transform, "Body").gameObject.AddComponent<SkinnedMeshRenderer>(); body.bones = new[] { head, holder, ear, neck, extra };
+        var mesh = Own(new Mesh { vertices = new Vector3[3], triangles = new[] { 0, 1, 2 }, bindposes = new[] { Matrix4x4.identity, Matrix4x4.identity } });
+        var payload = Own(ScriptableObject.CreateInstance<NativeMeshPayloadAsset>());
+        payload.renderers.Add(new NativeMeshPayloadRenderer { avatarPath = "Body", mesh = mesh, bonePaths = new List<string> { "Head/Ear", "Head/Extra" } });
+        var pose = Quaternion.Euler(0, 0, 40); var place = new Vector3(.1f, .3f, 0);
+        payload.bones.Add(new NativeMeshPayloadBone { path = "Head", localRotation = Quaternion.identity, localScale = Vector3.one });
+        payload.bones.Add(new NativeMeshPayloadBone { path = "Head/Ear", localPosition = place, localRotation = pose, localScale = Vector3.one });
+        payload.bones.Add(new NativeMeshPayloadBone { path = "Head/Neck", localRotation = Quaternion.identity, localScale = Vector3.one });
+        payload.bones.Add(new NativeMeshPayloadBone { path = "Head/Extra", localRotation = Quaternion.identity, localScale = Vector3.one });
+        Undo.IncrementCurrentGroup(); int group = Undo.GetCurrentGroup();
+        try
+        {
+            NativeMeshPayloadService.ApplyPayloadToAvatar(avatar.transform, payload);
+            Assert.That(ear.parent, Is.EqualTo(holder), "the avatar's own holder keeps the bone");
+            Assert.That(Vector3.Distance(head.InverseTransformPoint(ear.position), place), Is.LessThan(1e-5f), "where the version has it on the head");
+            Assert.That(Quaternion.Angle(Quaternion.Inverse(head.rotation) * ear.rotation, pose), Is.LessThan(.01f));
+            Assert.That(ear.lossyScale.x, Is.EqualTo(1).Within(1e-5f));
+            Assert.That(extra.parent, Is.EqualTo(head), "a bone under another of the version's bones goes where the version has it");
+            Assert.That(owner.nativeMeshOriginalParents.Select(p => p.target), Is.EqualTo(new[] { extra }));
+        }
+        finally { Undo.RevertAllDownToGroup(group); }
+    }
+
+    // The avatar a version made for "Head/Ear/Tip" (with a tuft under the ear) is on: the ear on "HeadGRP", its tip on "TipGRP".
+    private GameObject HeldAvatar(out Transform head, out Transform ear, out Transform tip, bool uneven = false)
+    {
+        var avatar = Own(new GameObject("Held avatar")); var owner = avatar.AddComponent<MyCustomBase>(); owner.appliedCustomBaseAssetId = 42;
+        head = Child(avatar.transform, "Head");
+        var holder = Child(head, "HeadGRP"); holder.localPosition = new Vector3(.01f, .1f, .02f); holder.localRotation = Quaternion.Euler(20, 35, -15); holder.localScale = uneven ? new Vector3(2, 1, 1) : Vector3.one * 2;
+        // Turned by a right angle, uneven scales are on other axes of the ear, which a transform can still say exactly.
+        if (uneven) holder.localRotation = Quaternion.Euler(0, 0, 90);
+        ear = Child(holder, "Ear"); ear.localPosition = new Vector3(.1f, .05f, .02f); ear.localRotation = Quaternion.Euler(5, 10, 15);
+        Child(ear, "Tuft");
+        var tipHolder = Child(ear, "TipGRP"); tipHolder.localPosition = Vector3.up * .05f; tipHolder.localRotation = Quaternion.Euler(0, 90, 0);
+        tip = Child(tipHolder, "Tip"); tip.localPosition = Vector3.up * .1f;
+        var payload = ScriptableObject.CreateInstance<NativeMeshPayloadAsset>();
+        var mesh = new Mesh { name = "Body", vertices = new Vector3[3], triangles = new[] { 0, 1, 2 }, bindposes = new[] { Matrix4x4.identity, Matrix4x4.identity } };
+        payload.renderers.Add(new NativeMeshPayloadRenderer { avatarPath = "Body", mesh = mesh, bonePaths = new List<string> { "Head/Ear", "Head/Ear/Tip" } });
+        string path = "Assets/MCB Held Test " + Guid.NewGuid().ToString("N") + ".asset"; clips.Add(path);
+        AssetDatabase.CreateAsset(payload, path); AssetDatabase.AddObjectToAsset(mesh, payload); AssetDatabase.SaveAssetIfDirty(payload);
+        var body = Child(avatar.transform, "Body").gameObject.AddComponent<SkinnedMeshRenderer>(); body.sharedMesh = mesh; body.bones = new[] { ear, tip };
+        return avatar;
+    }
+
+    // Read only where a bone is below the version's parent of it: what the version means, whatever holds it.
+    private static void SamePlace(Transform parent, Transform bone, Transform expectedParent, Transform expected, string when)
+    {
+        Assert.That(Vector3.Distance(parent.InverseTransformPoint(bone.position), expectedParent.InverseTransformPoint(expected.position)), Is.LessThan(2e-5f), when + ": place");
+        Assert.That(Quaternion.Angle(Quaternion.Inverse(parent.rotation) * bone.rotation, Quaternion.Inverse(expectedParent.rotation) * expected.rotation), Is.LessThan(.1f), when + ": turn");
+    }
+
+    [Test] public void TheVersionsPathsAreFoundOnTheAvatarsHoldersTheDeepestFirst()
+    {
+        var avatar = HeldAvatar(out _, out var ear, out var tip);
+        var held = NativeMeshPayloadService.HeldBones(avatar.transform);
+        Assert.That(held.Select(h => h.Bone), Is.EqualTo(new[] { tip, ear }));
+        Assert.That(held.Select(h => h.Path), Is.EqualTo(new[] { "Head/HeadGRP/Ear/TipGRP/Tip", "Head/HeadGRP/Ear" }));
+        Assert.That(NativeMeshPayloadService.OnAvatar(held, "Head/Ear/Tip/End"), Is.EqualTo("Head/HeadGRP/Ear/TipGRP/Tip/End"));
+        Assert.That(NativeMeshPayloadService.OnAvatar(held, "Head/Ear/Tuft"), Is.EqualTo("Head/HeadGRP/Ear/Tuft"));
+        Assert.That(NativeMeshPayloadService.OnAvatar(held, "Head/Earring"), Is.EqualTo("Head/Earring"));
+    }
+
+    [Test] public void TheVersionsAnimationsOfAHeldBoneKeepTheirPlaceTurnAndSize([Values] bool eulers)
+    {
+        var avatar = HeldAvatar(out var head, out var ear, out var tip);
+        var version = Own(new GameObject("Version")); var versionHead = Child(version.transform, "Head"); var versionEar = Child(versionHead, "Ear"); var versionTip = Child(versionEar, "Tip");
+        // At rest, both have the bones at the same place.
+        void Rest()
+        {
+            versionEar.localPosition = head.InverseTransformPoint(ear.position); versionEar.localRotation = Quaternion.Inverse(head.rotation) * ear.rotation; versionEar.localScale = Vector3.one * 2;
+            versionTip.localPosition = ear.InverseTransformPoint(tip.position); versionTip.localRotation = Quaternion.Inverse(ear.rotation) * tip.rotation;
+        }
+        Rest();
+        var clip = Own(new AnimationClip { name = "Ears" });
+        void Key(string bone, string property, params float[] values) => AnimationUtility.SetEditorCurve(clip, EditorCurveBinding.FloatCurve(bone, typeof(Transform), property),
+            new AnimationCurve(values.Select((v, i) => new Keyframe(i * .5f, v)).ToArray()));
+        // One axis only: Unity plays the others at 0.
+        Key("Head/Ear", "m_LocalPosition.y", .1f, .4f, .2f);
+        foreach (string axis in new[] { "x", "y", "z" }) Key("Head/Ear", "m_LocalScale." + axis, 2, 3, 2);
+        if (eulers) { Key("Head/Ear", "localEulerAnglesRaw.x", 0, 40, 10); Key("Head/Ear", "localEulerAnglesRaw.y", 0, -20, 0); Key("Head/Ear", "localEulerAnglesRaw.z", 0, 5, 30); }
+        else for (int c = 0; c < 4; c++) Key("Head/Ear", "m_LocalRotation." + "xyzw"[c], Quaternion.identity[c], Quaternion.Euler(40, -20, 5)[c], Quaternion.Euler(10, 0, 30)[c]);
+        Key("Head/Ear/Tip", "m_LocalPosition.z", 0, .1f, -.1f);
+        // The version's: one of its assets.
+        string path = "Assets/MCB Held Clip " + Guid.NewGuid().ToString("N") + ".anim"; clips.Add(path); owned.Remove(clip); AssetDatabase.CreateAsset(clip, path);
+
+        var held = NativeMeshPayloadService.HeldBones(avatar.transform);
+        var curves = held.Select(h => new VersionUnitsBuild.HeldCurves(h)).ToList();
+        var controller = Own(new UnityEditor.Animations.AnimatorController { name = "Ears" });
+        controller.AddLayer("Base"); controller.layers[0].stateMachine.AddState("Ears").motion = clip;
+        var animator = avatar.AddComponent<Animator>(); animator.runtimeAnimatorController = controller;
+        var swap = new VersionUnitsBuild.Swap(avatar.transform, curves);
+        var converted = Own((AnimationClip)swap.SwapOf(clip));
+        Assert.That(converted, Is.Not.SameAs(clip));
+        // The paths, as VRCFury rewrites them on the build.
+        foreach (var binding in AnimationUtility.GetCurveBindings(converted))
+        {
+            var there = binding; there.path = NativeMeshPayloadService.OnAvatar(held, binding.path);
+            var curve = AnimationUtility.GetEditorCurve(converted, binding);
+            AnimationUtility.SetEditorCurve(converted, binding, null); AnimationUtility.SetEditorCurve(converted, there, curve);
+        }
+        for (float t = 0; t <= 1f; t += .125f)
+        {
+            clip.SampleAnimation(version, t); converted.SampleAnimation(avatar, t);
+            SamePlace(head, ear, versionHead, versionEar, "ear at " + t); SamePlace(ear, tip, versionEar, versionTip, "tip at " + t);
+            Assert.That(ear.lossyScale.x, Is.EqualTo(versionEar.lossyScale.x).Within(1e-4f), "size at " + t);
+        }
+        // One that only plays what no holder changes stays the version's own asset.
+        var still = new AnimationClip { name = "Blink" };
+        AnimationUtility.SetEditorCurve(still, EditorCurveBinding.FloatCurve("Body", typeof(SkinnedMeshRenderer), "blendShape.blink"), AnimationCurve.Constant(0, 1, 1));
+        path = "Assets/MCB Held Clip " + Guid.NewGuid().ToString("N") + ".anim"; clips.Add(path); AssetDatabase.CreateAsset(still, path);
+        Assert.That(swap.SwapOf(still), Is.SameAs(still));
+    }
+
+    private AnimationClip HeldClip(string name, params (string path, string property, AnimationCurve curve)[] curves)
+    {
+        var clip = new AnimationClip { name = name };
+        foreach (var (path, property, curve) in curves) AnimationUtility.SetEditorCurve(clip, EditorCurveBinding.FloatCurve(path, typeof(Transform), property), curve);
+        string asset = "Assets/MCB Held Clip " + Guid.NewGuid().ToString("N") + ".anim"; clips.Add(asset); AssetDatabase.CreateAsset(clip, asset);
+        return clip;
+    }
+
+    // The clip converted for the avatar, at the paths VRCFury gives it on the build.
+    private AnimationClip OnAvatar(GameObject avatar, AnimationClip clip)
+    {
+        var held = NativeMeshPayloadService.HeldBones(avatar.transform);
+        var converted = Own((AnimationClip)new VersionUnitsBuild.Swap(avatar.transform, held.Select(h => new VersionUnitsBuild.HeldCurves(h)).ToList()).SwapOf(clip));
+        Assert.That(converted, Is.Not.SameAs(clip));
+        foreach (var binding in AnimationUtility.GetCurveBindings(converted))
+        {
+            var there = binding; there.path = NativeMeshPayloadService.OnAvatar(held, binding.path); var curve = AnimationUtility.GetEditorCurve(converted, binding);
+            AnimationUtility.SetEditorCurve(converted, binding, null); AnimationUtility.SetEditorCurve(converted, there, curve);
+        }
+        return converted;
+    }
+
+    [Test] public void ATurnAloneUnderAnUnevenHolderKeepsTheBonesSize()
+    {
+        var avatar = HeldAvatar(out var head, out var ear, out _, uneven: true);
+        ear.parent.localRotation = Quaternion.identity; ear.localRotation = Quaternion.identity; ear.localScale = new Vector3(.5f, 1, 1);
+        var turned = Quaternion.Euler(0, 0, 90);
+        OnAvatar(avatar, HeldClip("Turn", Enumerable.Range(0, 4).Select(c => ("Head/Ear", "m_LocalRotation." + "xyzw"[c], AnimationCurve.Constant(0, 1, turned[c]))).ToArray())).SampleAnimation(avatar, 0);
+        foreach (var axis in new[] { Vector3.right, Vector3.up, Vector3.forward })
+            Assert.That(Vector3.Distance(head.InverseTransformVector(ear.TransformVector(axis)), turned * axis), Is.LessThan(1e-4f), axis.ToString());
+    }
+
+    [Test] public void AStepStaysAStepBelowAHolder()
+    {
+        var avatar = HeldAvatar(out var head, out var ear, out _);
+        var step = new AnimationCurve(new Keyframe(0, 0), new Keyframe(1, 90), new Keyframe(2, 90));
+        for (int i = 0; i < 3; i++) { AnimationUtility.SetKeyLeftTangentMode(step, i, AnimationUtility.TangentMode.Constant); AnimationUtility.SetKeyRightTangentMode(step, i, AnimationUtility.TangentMode.Constant); }
+        // One axis steps, another slides.
+        var converted = OnAvatar(avatar, HeldClip("Step", ("Head/Ear", "localEulerAnglesRaw.x", AnimationCurve.Constant(0, 2, 0)), ("Head/Ear", "localEulerAnglesRaw.y", AnimationCurve.Linear(0, 0, 2, 40)), ("Head/Ear", "localEulerAnglesRaw.z", step)));
+        foreach (float t in new[] { .5f, 239f / 240, .9995f, 1f, 1.5f })
+        {
+            converted.SampleAnimation(avatar, t);
+            Assert.That(Quaternion.Angle(Quaternion.Inverse(head.rotation) * ear.rotation, Quaternion.Euler(0, 20 * t, t < 1 ? 0 : 90)), Is.LessThan(.1f), "at " + t);
+        }
+    }
+
+    [Test] public void HeldBonesAreKnownOnceTheInstalledMeshWasReplacedByAnEditedCopy()
+    {
+        var avatar = HeldAvatar(out _, out var ear, out var tip); var body = avatar.transform.Find("Body").GetComponent<SkinnedMeshRenderer>();
+        avatar.GetComponent<MyCustomBase>().appliedUnits = new AppliedUnits { renderers = new List<InstalledRenderer> { new InstalledRenderer { renderer = body, path = "Body", mesh = body.sharedMesh } } };
+        body.sharedMesh = Own(Object.Instantiate(body.sharedMesh));
+        Assert.That(NativeMeshPayloadService.HeldBones(avatar.transform).Select(h => h.Bone), Is.EqualTo(new[] { tip, ear }));
+    }
+
+    [Test] public void OffsetsOfHeldBonesTakeTheArmaturesUnitsFirst()
+    {
+        var avatar = HeldAvatar(out var head, out var ear, out _); var owner = avatar.GetComponent<MyCustomBase>();
+        ear.parent.localRotation = Quaternion.identity; ear.parent.localScale = Vector3.one;
+        owner.appliedUnits = new AppliedUnits { armature = head, armaturePath = "Head", factor = .01f, rotation = Quaternion.Euler(0, 0, 90) };
+        var offsets = new Dictionary<string, Vector3> { ["Head/Ear"] = new Vector3(.1f, 0, 0), ["Head/Ear/Tuft"] = new Vector3(.005f, 0, 0) };
+        NativeMeshPayloadService.OffsetsInAvatarUnits(avatar.transform, offsets);
+        // Right under the version's armature: it takes the armature's turn, whatever holds it on the avatar.
+        Assert.That(Vector3.Distance(offsets["Head/HeadGRP/Ear"], new Vector3(0, .001f, 0)), Is.LessThan(1e-7f));
+        Assert.That(offsets["Head/HeadGRP/Ear/Tuft"].x, Is.EqualTo(.00005f).Within(1e-9f));
+        var clip = HeldClip("Tuft", ("Head/HeadGRP/Ear/Tuft", "m_LocalPosition.x", AnimationCurve.Constant(0, 1, 0)));
+        var variant = (AnimationClip)typeof(AnimationPositionOffsetService).GetMethod("TryCreateOffsetVariant", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+            .Invoke(AnimationPositionOffsetService.Instance, new object[] { null, clip, offsets });
+        Assert.That(variant != null, "5 mm of the version, .05 mm in the armature's numbers, is still an offset"); Own(variant);
+        Assert.That(AnimationUtility.GetEditorCurve(variant, AnimationUtility.GetCurveBindings(variant).Single()).Evaluate(0), Is.EqualTo(.00005f).Within(1e-9f));
+    }
+
+    // Unity plays a scale axis a clip leaves out in its own way: the converted clip shows the same.
+    [Test] public void AFlatOrSparseSizeUnderAnUnevenHolderLooksAsInTheVersion([Values] bool sparse)
+    {
+        var avatar = HeldAvatar(out var head, out var ear, out _, uneven: true);
+        ear.parent.localRotation = Quaternion.identity; ear.localRotation = Quaternion.identity; ear.localScale = new Vector3(.5f, 1, 1);
+        var version = Own(new GameObject("Version")); var versionEar = Child(Child(version.transform, "Head"), "Ear");
+        var turned = Quaternion.Euler(0, 0, 90);
+        var curves = Enumerable.Range(0, 4).Select(c => ("Head/Ear", "m_LocalRotation." + "xyzw"[c], AnimationCurve.Constant(0, 1, turned[c]))).ToList();
+        curves.Add(("Head/Ear", "m_LocalScale.x", AnimationCurve.Constant(0, 1, 1)));
+        if (!sparse) { curves.Add(("Head/Ear", "m_LocalScale.y", AnimationCurve.Constant(0, 1, 0))); curves.Add(("Head/Ear", "m_LocalScale.z", AnimationCurve.Constant(0, 1, 1))); }
+        var clip = HeldClip("Flat", curves.ToArray());
+        clip.SampleAnimation(version, 0); OnAvatar(avatar, clip).SampleAnimation(avatar, 0);
+        foreach (var axis in new[] { Vector3.right, Vector3.up, Vector3.forward })
+            Assert.That(Vector3.Distance(head.InverseTransformVector(ear.TransformVector(axis)), versionEar.parent.InverseTransformVector(versionEar.TransformVector(axis))), Is.LessThan(1e-4f), axis + " version scale " + versionEar.localScale);
+    }
+
+    // Whatever Unity makes of the axes a clip leaves out, the converted one shows the same.
+    [Test] public void AxesAClipLeavesOutPlayAsInTheVersion([Values("m_LocalPosition.y", "m_LocalScale.y", "localEulerAnglesRaw.y", "m_LocalRotation.w")] string property, [Values] bool uneven)
+    {
+        var avatar = HeldAvatar(out var head, out var ear, out _, uneven);
+        // Turned otherwise, the ear would be sheared under an uneven holder: no transform says that.
+        if (uneven) ear.localRotation = Quaternion.identity;
+        var version = Own(new GameObject("Version")); var versionEar = Child(Child(version.transform, "Head"), "Ear");
+        var pose = NativeMeshPayloadService.HeldBones(avatar.transform).Single(h => h.Bone == ear).Holder.Above(ear.localPosition, ear.localRotation, ear.localScale);
+        versionEar.localPosition = pose.position; versionEar.localRotation = pose.rotation; versionEar.localScale = pose.scale;
+        var clip = HeldClip("Sparse", ("Head/Ear", property, AnimationCurve.Linear(0, 1, 1, property.EndsWith("w") ? 1 : 3)));
+        var converted = OnAvatar(avatar, clip);
+        foreach (float t in new[] { 0f, .5f, 1f })
+        {
+            clip.SampleAnimation(version, t); converted.SampleAnimation(avatar, t);
+            Assert.That(Vector3.Distance(head.InverseTransformPoint(ear.position), versionEar.localPosition), Is.LessThan(1e-4f), "place at " + t);
+            foreach (var axis in new[] { Vector3.right, Vector3.up, Vector3.forward })
+            {
+                Vector3 shown = head.InverseTransformVector(ear.TransformVector(axis)), meant = versionEar.localRotation * Vector3.Scale(versionEar.localScale, axis);
+                if (uneven) Assert.That(shown.magnitude, Is.EqualTo(meant.magnitude).Within(1e-3f), axis + " length at " + t);
+                else Assert.That(Vector3.Distance(shown, meant), Is.LessThan(1e-3f), axis + " at " + t + " " + versionEar.localEulerAngles + versionEar.localScale);
+            }
+        }
+    }
+
+    [Test] public void ACopyThatOnlyScalesAHeldBoneIsKnownOnAConvertedArmature()
+    {
+        var avatar = HeldAvatar(out var head, out _, out _);
+        var held = NativeMeshPayloadService.HeldBones(avatar.transform).Select(h => new VersionUnitsBuild.HeldCurves(h)).ToList();
+        var clip = HeldClip("Size", new[] { "x", "y", "z" }.Select(axis => ("Head/Ear", "m_LocalScale." + axis, AnimationCurve.Constant(0, 1, 3))).ToArray());
+        var units = new NativeMeshPayloadUnits { armaturePath = "Head", factor = .01f, position = Vector3.zero, rotation = Quaternion.identity };
+        var copy = Own(Object.Instantiate(clip));
+        avatar.AddComponent<Animation>().clip = copy; copy.legacy = false;
+        var swap = new VersionUnitsBuild.Swap(avatar.transform, head, units, a => a == clip, new[] { clip }, held);
+        swap.Run();
+        var converted = avatar.GetComponent<Animation>().clip;
+        Assert.That(converted, Is.Not.SameAs(copy)); Own(converted);
+        foreach (var binding in AnimationUtility.GetCurveBindings(converted)) Assert.That(AnimationUtility.GetEditorCurve(converted, binding).Evaluate(0), Is.EqualTo(1.5f).Within(1e-5f), "below a holder twice the size");
+    }
+
+    [Test] public void TheSameSizesAtTheVersionsPathAndTheAvatarsAreToldApart()
+    {
+        var avatar = HeldAvatar(out var head, out _, out _);
+        var held = NativeMeshPayloadService.HeldBones(avatar.transform).Select(h => new VersionUnitsBuild.HeldCurves(h)).ToList();
+        AnimationClip Sized(string name, string path) => HeldClip(name, new[] { "x", "y", "z" }.Select(axis => (path, "m_LocalScale." + axis, AnimationCurve.Constant(0, 1, 1))).ToArray());
+        var version = Sized("Version", "Head/Ear"); var mine = Sized("Mine", "Head/HeadGRP/Ear");
+        var units = new NativeMeshPayloadUnits { armaturePath = "Head", factor = .01f, position = Vector3.zero, rotation = Quaternion.identity };
+        foreach (var (source, expected) in new[] { (version, .5f), (mine, 1f) })
+        {
+            var copy = Own(Object.Instantiate(source)); copy.legacy = false;
+            avatar.AddComponent<Animation>().clip = copy;
+            var controller = Own(new UnityEditor.Animations.AnimatorController()); controller.AddLayer("Base"); controller.layers[0].stateMachine.AddState("Mine").motion = mine;
+            var main = avatar.AddComponent<Animator>(); main.runtimeAnimatorController = controller;
+            new VersionUnitsBuild.Swap(avatar.transform, head, units, a => a == version, new[] { version }, held).Run();
+            var result = avatar.GetComponent<Animation>().clip; if (result != copy) Own(result);
+            foreach (var binding in AnimationUtility.GetCurveBindings(result)) Assert.That(AnimationUtility.GetEditorCurve(result, binding).Evaluate(0), Is.EqualTo(expected).Within(1e-5f), source.name);
+            Object.DestroyImmediate(avatar.GetComponent<Animation>()); Object.DestroyImmediate(main);
+        }
+    }
+
+    [Test] public void OneAngleOfAModeGivesTheTurnBackAfterASizeTookItOver()
+    {
+        var avatar = HeldAvatar(out _, out var ear, out _, uneven: true); var owner = avatar.GetComponent<MyCustomBase>();
+        ear.localRotation = Quaternion.identity; var size = ear.localScale;
+        ModeOption Option(string id, AnimationClip clip) => new ModeOption { id = id, label = id, category = "body", animations = new List<string> { AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(clip)) } };
+        var angled = HeldClip("Turned", ("Head/Ear", "localEulerAnglesRaw.x", AnimationCurve.Constant(0, 1, 90)));
+        var sized = HeldClip("Sized", new[] { "x", "y", "z" }.Select(axis => ("Head/Ear", "m_LocalScale." + axis, AnimationCurve.Constant(0, 1, 2))).ToArray());
+        owner.appliedCustomization = new VersionCustomization { modes = new ModeConfiguration { categories = new List<ModeCategory> { ModeCategory.Body() }, options = new List<ModeOption> { Option("turn", angled), Option("size", sized) } } };
+        foreach (var order in new[] { new[] { "turn", "size" }, new[] { "size", "turn" } })
+        {
+            ModeService.Set(owner, "turn", true); ModeService.Set(owner, "size", true);
+            Assert.That(Quaternion.Angle(ear.localRotation, Quaternion.identity), Is.GreaterThan(1f), "the mode turns it");
+            foreach (string id in order) ModeService.Set(owner, id, false);
+            Assert.That(Quaternion.Angle(ear.localRotation, Quaternion.identity), Is.LessThan(.05f), order[0] + " off first"); Assert.That(Vector3.Distance(ear.localScale, size), Is.LessThan(1e-5f));
+        }
+    }
+
+    [Test] public void AnglesAndSizesOfTwoModesGiveTheTurnBackInAnyOrder()
+    {
+        var avatar = HeldAvatar(out _, out var ear, out _, uneven: true); var owner = avatar.GetComponent<MyCustomBase>();
+        var turn = ear.localRotation; var size = ear.localScale;
+        ModeOption Option(string id, AnimationClip clip) => new ModeOption { id = id, label = id, category = "body", animations = new List<string> { AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(clip)) } };
+        var angled = HeldClip("Turned", new[] { "x", "y", "z" }.Select((axis, i) => ("Head/Ear", "localEulerAnglesRaw." + axis, AnimationCurve.Constant(0, 1, 20 * i))).ToArray());
+        var sized = HeldClip("Sized", new[] { "x", "y", "z" }.Select(axis => ("Head/Ear", "m_LocalScale." + axis, AnimationCurve.Constant(0, 1, 2))).ToArray());
+        owner.appliedCustomization = new VersionCustomization { modes = new ModeConfiguration { categories = new List<ModeCategory> { ModeCategory.Body() }, options = new List<ModeOption> { Option("turn", angled), Option("size", sized) } } };
+        foreach (var order in new[] { new[] { "turn", "size" }, new[] { "size", "turn" } })
+        {
+            ModeService.Set(owner, "turn", true); ModeService.Set(owner, "size", true);
+            foreach (string id in order) ModeService.Set(owner, id, false);
+            Assert.That(Quaternion.Angle(ear.localRotation, turn), Is.LessThan(.05f), order[0] + " off first"); Assert.That(Vector3.Distance(ear.localScale, size), Is.LessThan(1e-5f));
+        }
+    }
+
+    [Test] public void AModeKeepsOnlyWhatItWroteOfAHeldBone()
+    {
+        var avatar = HeldAvatar(out _, out var ear, out _); var owner = avatar.GetComponent<MyCustomBase>();
+        var move = HeldClip("Move", ("Head/Ear", "m_LocalPosition.y", AnimationCurve.Constant(0, 1, .7f)));
+        ModeOption Option(string id, AnimationClip clip) => new ModeOption { id = id, label = id, category = "body", animations = clip == null ? new List<string>() : new List<string> { AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(clip)) } };
+        owner.appliedCustomization = new VersionCustomization { modes = new ModeConfiguration { categories = new List<ModeCategory> { ModeCategory.Body() }, options = new List<ModeOption> { Option("ears", move), Option("other", null) } } };
+        ModeService.Set(owner, "ears", true);
+        Assert.That(owner.modeOriginalProperties.Select(p => p.property), Is.All.StartsWith("m_LocalPosition."));
+        var mine = ear.localScale * 1.25f; var turn = Quaternion.Euler(3, 4, 5); ear.localScale = mine; ear.localRotation = turn;
+        ModeService.Set(owner, "other", true);
+        Assert.That(ear.localScale, Is.EqualTo(mine), "the person's own size"); Assert.That(Quaternion.Angle(ear.localRotation, turn), Is.LessThan(.05f));
+        ModeService.Set(owner, "ears", false);
+        // Off: the axes only the conversion wrote are the person's again.
+        float x = ear.localPosition.x + .01f; ear.localPosition = new Vector3(x, ear.localPosition.y, ear.localPosition.z);
+        ModeService.Set(owner, "other", false);
+        Assert.That(ear.localPosition.x, Is.EqualTo(x).Within(1e-6f));
+    }
+
+    [Test] public void AHolderIsNoTurnOfTheBonesFrameAndTheAvatarsOwnAnimationsStay()
+    {
+        var avatar = HeldAvatar(out var head, out var ear, out _);
+        var held = NativeMeshPayloadService.HeldBones(avatar.transform);
+        // The version's rest of the ear is the avatar's: its later pass for re-exported bones has nothing to turn.
+        var rest = new Dictionary<string, (Quaternion parent, Quaternion bone)> { ["Ear"] = (head.rotation, ear.rotation) };
+        var frames = VersionCustomizationBuild.VersionFrames(VersionCustomizationBuild.ThroughHolders(rest, held), new Dictionary<string, (Quaternion, Quaternion)>(), avatar.transform, new List<Transform> { ear });
+        Assert.That(frames, Is.Empty);
+        // An animation written for the avatar's own path is the avatar's, whatever it holds.
+        var own = Own(new AnimationClip { name = "Ears" });
+        AnimationUtility.SetEditorCurve(own, EditorCurveBinding.FloatCurve("Head/HeadGRP/Ear", typeof(Transform), "m_LocalPosition.y"), AnimationCurve.Constant(0, 1, .1f));
+        Assert.That(new VersionUnitsBuild.Swap(avatar.transform, held.Select(h => new VersionUnitsBuild.HeldCurves(h)).ToList()).SwapOf(own), Is.SameAs(own));
+    }
+
+    [Test] public void AnUnevenHolderTurnsAndSizesTheVersionsAnimationsAndModesAlike()
+    {
+        var avatar = HeldAvatar(out var head, out var ear, out _, uneven: true); var owner = avatar.GetComponent<MyCustomBase>();
+        var held = NativeMeshPayloadService.HeldBones(avatar.transform);
+        var clip = new AnimationClip { name = "Ears" };
+        for (int c = 0; c < 4; c++) AnimationUtility.SetEditorCurve(clip, EditorCurveBinding.FloatCurve("Head/Ear", typeof(Transform), "m_LocalRotation." + "xyzw"[c]), AnimationCurve.Constant(0, 1, Quaternion.identity[c]));
+        foreach (string axis in new[] { "x", "y", "z" }) AnimationUtility.SetEditorCurve(clip, EditorCurveBinding.FloatCurve("Head/Ear", typeof(Transform), "m_LocalScale." + axis), AnimationCurve.Constant(0, 1, 1));
+        string path = "Assets/MCB Held Clip " + Guid.NewGuid().ToString("N") + ".anim"; clips.Add(path); AssetDatabase.CreateAsset(clip, path);
+        void Check(string when)
+        {
+            foreach (var axis in new[] { Vector3.right, Vector3.up, Vector3.forward })
+                Assert.That(Vector3.Distance(head.InverseTransformVector(ear.TransformVector(axis)), axis), Is.LessThan(1e-4f), when + " " + axis);
+        }
+        var turn = ear.localRotation; var size = ear.localScale;
+        var converted = Own((AnimationClip)new VersionUnitsBuild.Swap(avatar.transform, held.Select(h => new VersionUnitsBuild.HeldCurves(h)).ToList()).SwapOf(clip));
+        foreach (var binding in AnimationUtility.GetCurveBindings(converted))
+        {
+            var there = binding; there.path = NativeMeshPayloadService.OnAvatar(held, binding.path); var curve = AnimationUtility.GetEditorCurve(converted, binding);
+            AnimationUtility.SetEditorCurve(converted, binding, null); AnimationUtility.SetEditorCurve(converted, there, curve);
+        }
+        converted.SampleAnimation(avatar, 0); Check("animation");
+        ear.localRotation = turn; ear.localScale = size;
+        owner.appliedCustomization = new VersionCustomization { modes = new ModeConfiguration { categories = new List<ModeCategory> { ModeCategory.Body() },
+            options = new List<ModeOption> { new ModeOption { id = "ears", label = "Ears", category = "body", animations = new List<string> { AssetDatabase.AssetPathToGUID(path) } } } } };
+        ModeService.Set(owner, "ears", true); Check("mode");
+        ModeService.Set(owner, "ears", false);
+        Assert.That(Quaternion.Angle(ear.localRotation, turn), Is.LessThan(.05f)); Assert.That(Vector3.Distance(ear.localScale, size), Is.LessThan(1e-6f));
+    }
+
+    [Test] public void InACentimetreArmatureWhatIsUnderAHeldBoneIsConvertedToo()
+    {
+        var avatar = HeldAvatar(out var head, out var ear, out _);
+        var held = NativeMeshPayloadService.HeldBones(avatar.transform).Select(h => new VersionUnitsBuild.HeldCurves(h)).ToList();
+        var clip = new AnimationClip { name = "Tuft" };
+        AnimationUtility.SetEditorCurve(clip, EditorCurveBinding.FloatCurve("Head/Ear/Tuft", typeof(Transform), "m_LocalPosition.y"), AnimationCurve.Constant(0, 1, .1f));
+        string path = "Assets/MCB Held Clip " + Guid.NewGuid().ToString("N") + ".anim"; clips.Add(path); AssetDatabase.CreateAsset(clip, path);
+        var units = new NativeMeshPayloadUnits { armaturePath = "Head", factor = .01f, position = Vector3.zero, rotation = Quaternion.identity };
+        var converted = Own((AnimationClip)new VersionUnitsBuild.Swap(avatar.transform, head, units, a => a == clip, new[] { clip }, held).SwapOf(clip));
+        Assert.That(AnimationUtility.GetEditorCurve(converted, AnimationUtility.GetCurveBindings(converted).Single()).Evaluate(0), Is.EqualTo(.001f).Within(1e-7f));
+    }
+
+    [Test] public void ModesReachTheBonesTheAvatarHoldsElsewhereAndGiveThemBack()
+    {
+        var avatar = HeldAvatar(out var head, out var ear, out _); var owner = avatar.GetComponent<MyCustomBase>(); var tuft = ear.Find("Tuft").gameObject;
+        var place = ear.localPosition; var turn = ear.localRotation; var size = ear.localScale; float side = head.InverseTransformPoint(ear.position).x;
+        var clip = new AnimationClip();
+        AnimationUtility.SetEditorCurve(clip, EditorCurveBinding.FloatCurve("Head/Ear", typeof(Transform), "m_LocalPosition.y"), AnimationCurve.Constant(0, 1, .7f));
+        for (int c = 0; c < 4; c++) AnimationUtility.SetEditorCurve(clip, EditorCurveBinding.FloatCurve("Head/Ear", typeof(Transform), "m_LocalRotation." + "xyzw"[c]), AnimationCurve.Constant(0, 1, Quaternion.Euler(0, 0, 50)[c]));
+        foreach (string axis in new[] { "x", "y", "z" }) AnimationUtility.SetEditorCurve(clip, EditorCurveBinding.FloatCurve("Head/Ear", typeof(Transform), "m_LocalScale." + axis), AnimationCurve.Constant(0, 1, 3));
+        string path = "Assets/MCB Mode Test " + Guid.NewGuid().ToString("N") + ".anim"; clips.Add(path); AssetDatabase.CreateAsset(clip, path);
+        owner.appliedCustomization = new VersionCustomization { modes = new ModeConfiguration { categories = new List<ModeCategory> { ModeCategory.Body() }, options = new List<ModeOption>
+        {
+            new ModeOption { id = "ears", label = "Big ears", category = "body", animations = new List<string> { AssetDatabase.AssetPathToGUID(path) },
+                gameObjects = new List<ModeGameObject> { new ModeGameObject { path = "Head/Ear/Tuft", active = false } } },
+        } } };
+        ModeService.Set(owner, "ears", true);
+        var at = head.InverseTransformPoint(ear.position);
+        Assert.That(at.y, Is.EqualTo(.7f).Within(1e-5f)); Assert.That(at.x, Is.EqualTo(side).Within(1e-5f), "what the mode leaves alone stays the avatar's");
+        Assert.That(Quaternion.Angle(Quaternion.Inverse(head.rotation) * ear.rotation, Quaternion.Euler(0, 0, 50)), Is.LessThan(.05f));
+        Assert.That(ear.lossyScale.x, Is.EqualTo(3).Within(1e-4f)); Assert.That(tuft.activeSelf, Is.False);
+        Assert.That(ModeService.BuildPlan(avatar.transform, owner.appliedCustomization.modes, ModeService.EnabledIds(owner)).LockedObjects, Is.EqualTo(new[] { "Head/HeadGRP/Ear/Tuft" }), "locked in the build where it is");
+        ModeService.Set(owner, "ears", false);
+        Assert.That(Vector3.Distance(ear.localPosition, place), Is.LessThan(1e-6f)); Assert.That(Quaternion.Angle(ear.localRotation, turn), Is.LessThan(.05f));
+        Assert.That(ear.localScale, Is.EqualTo(size)); Assert.That(tuft.activeSelf);
+    }
+
+    [Test] public void AHolderScaledUnevenlyKeepsTheBonesPlaceAndItsAxesWhereTheyCanBe()
+    {
+        var above = Own(new GameObject("Above")).transform; var outer = Child(above, "Outer"); var inner = Child(outer, "Inner");
+        outer.localPosition = Vector3.right; outer.localRotation = Quaternion.Euler(10, 40, 0); outer.localScale = new Vector3(1, 2, .5f);
+        inner.localPosition = Vector3.up; inner.localRotation = Quaternion.Euler(0, 0, 30); inner.localScale = new Vector3(3, 1, 1);
+        var holder = new NativeMeshPayloadService.Holder(above, inner); var bone = Child(inner, "Bone");
+        var place = new Vector3(.3f, -.2f, .4f); var turn = Quaternion.Euler(15, 25, 35);
+        var below = holder.Below(place, turn, Vector3.one);
+        bone.localPosition = below.position; bone.localRotation = below.rotation; bone.localScale = below.scale;
+        Assert.That(Vector3.Distance(above.InverseTransformPoint(bone.position), place), Is.LessThan(1e-5f));
+        Assert.That(Vector3.Distance(holder.Above(below.position), place), Is.LessThan(1e-5f));
+        Assert.That(Vector3.Distance(above.InverseTransformVector(bone.TransformVector(Vector3.forward)), turn * Vector3.forward), Is.LessThan(1e-4f), "its length runs where the version has it");
+    }
+
     [Test] public void CustomHierarchyUnpacksPrefabAndRestoresItsOriginalParent()
     {
         string path = "Assets/MCBSkeletonTest-" + Guid.NewGuid().ToString("N") + ".prefab";

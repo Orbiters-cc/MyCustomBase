@@ -562,7 +562,8 @@ public static partial class NativeMeshPayloadService
         string binPath,
         string originalFbxPath,
         FileManagerService fileManagerService,
-        string basePoseFbxPath = null)
+        string basePoseFbxPath = null,
+        bool last = true)
     {
         if (avatarRoot == null)
         {
@@ -600,7 +601,7 @@ public static partial class NativeMeshPayloadService
         LogApplyProfile("Loaded/materialized native mesh payload asset", step, total, $"renderers={payload.renderers.Count} bones={payload.bones.Count}");
         ApplyPayloadToAvatar(avatarRoot, payload);
         LogApplyProfile("Applied native mesh payload to avatar", step, total);
-        ApplyPayloadAuthoringPose(avatarRoot, payload, basePoseFbxPath, VersionHumanoid(version));
+        ApplyPayloadAuthoringPose(avatarRoot, payload, basePoseFbxPath, VersionHumanoid(version), last);
         LogApplyProfile("Applied native mesh authoring pose to avatar", step, total, $"bones={payload.authoringPoseBones.Count}");
         MCBLogger.Log($"[NativeMeshPayloadProfile] DONE apply payload total={total.Elapsed.TotalMilliseconds:F1} ms");
         return payload;

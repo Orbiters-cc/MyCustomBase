@@ -78,6 +78,10 @@ public static class AvatarAssetDiscoveryService
     private static bool repaintQueued;
     private static int imageGeneration;
     private static bool bypassDiskImages;
+    // What this editor frame spent on pictures kept on disk: past a few milliseconds the next ones wait for the next frame,
+    // so that a gallery of forty opens at once and fills in.
+    private const double DiskMsPerFrame = 8;
+    private static double diskMs;
 
     static AvatarAssetDiscoveryService()
     {
@@ -641,6 +645,24 @@ public static class AvatarAssetDiscoveryService
         return File.Exists(localPath) ? localPath : null;
     }
 
+    // Not a delayCall: those wait for a repaint while the editor is in the background.
+    /// <summary>Pictures asked for were left for this frame, or their download ended: ask for them again.</summary>
+    internal static event Action DiskImagesDue;
+    private static bool diskWaits, frameAsked;
+
+    private static async void NextFrame()
+    {
+        // Once a frame, whatever asks: a second one would start the frame's disk budget again.
+        if (frameAsked) return;
+        frameAsked = true;
+        await Task.Yield();
+        frameAsked = false;
+        diskMs = 0;
+        if (!diskWaits) return;
+        diskWaits = false;
+        DiskImagesDue?.Invoke();
+    }
+
     private static Texture2D GetImage(string url, string kind, int assetId)
     {
         if (string.IsNullOrWhiteSpace(url))
@@ -671,7 +693,15 @@ public static class AvatarAssetDiscoveryService
         string localPath = GetImageLocalPath(kind, assetId, url);
         if (!bypassDiskImages && File.Exists(localPath))
         {
+            if (diskMs > DiskMsPerFrame)
+            {
+                diskWaits = true;
+                return null;
+            }
+            if (diskMs == 0) NextFrame();
+            var watch = System.Diagnostics.Stopwatch.StartNew();
             var localTexture = LoadTextureFromDisk(localPath);
+            diskMs += watch.Elapsed.TotalMilliseconds;
             if (localTexture != null)
             {
                 ThumbnailCache[cacheKey] = localTexture;
@@ -749,11 +779,13 @@ public static class AvatarAssetDiscoveryService
 
                 texture.wrapMode = TextureWrapMode.Clamp;
                 texture.filterMode = FilterMode.Bilinear;
-                byte[] pngData = texture.EncodeToPNG();
-                File.WriteAllBytes(localPath, pngData);
+                // The file as it came: making a PNG of it again froze the editor 100 ms per banner.
+                File.WriteAllBytes(localPath, result.bytes);
                 FailedImageDownloads.Remove(cacheKey);
                 MCBConnectivityMonitor.ClearRequestWarning($"asset-image:{kind}:{assetId}");
                 ThumbnailCache[cacheKey] = MCBImageCache.Retain(texture);
+                diskWaits = true;
+                NextFrame();
                 if (string.Equals(kind, "banner", StringComparison.Ordinal))
                 {
                     MCBLogger.Log($"[AvatarAssetDiscovery] Cached banner for assetId={assetId} at {localPath}");

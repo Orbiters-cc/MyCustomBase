@@ -1,5 +1,19 @@
 # My Custom Base (MCB) by Enzo
 
+## 1.15.14 — 2026-12-28
+
+- **Ears, hair, cheeks and whiskers keep following the face tracking on Rexouium 1.7.** Rexouium 1.7 hangs them on "HeadGRP", which
+  its face tracking moves; Ultirex V5, made on Rexouium 1.6, has them on the head, and MCB moved them there. A bone your avatar holds
+  through a helper bone the version doesn't know now stays on it, in the version's pose, and the version's own animations follow it
+  there. To get it on an avatar that already has the version: go back to the base, then install the version again.
+- **A version's modes work on those bones too.** Ultirex V5's dog ears did nothing on Rexouium 1.7, without a word; they now give the
+  ears V5's exact shape, and switching them off gives yours back.
+- **Installing a version with its own meshes freezes Unity much less** (Ultirex V5 on Rexouium 1.7: 10 s before, 4 s now). The avatar
+  comes out the same.
+- **MCB opens faster on an avatar.** It checks the packages it needs in the background, and the gallery's pictures come in one after
+  the other instead of freezing Unity.
+- Needs Orbiters Toolkit 0.5.39.
+
 ## 1.15.13 — 2026-12-28
 
 - A sign-in that has ended is no longer reported to Orbiters as a problem; MCB still asks you to sign in again.
