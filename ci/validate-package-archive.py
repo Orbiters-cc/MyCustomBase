@@ -6,8 +6,8 @@ from pathlib import PurePosixPath
 
 
 EXPECTED_PACKAGE_NAME = "orbiters.mcb"
-PACKAGE_ROOTS = ("Editor", "Runtime", "Tests", "creator assets", "debug")
-REQUIRED_PACKAGE_ROOTS = ("Editor", "Runtime", "Tests")
+PACKAGE_ROOTS = ("Editor", "Runtime", "creator assets", "debug")
+REQUIRED_PACKAGE_ROOTS = ("Editor", "Runtime")
 ROOT_FILES = ("LICENSE.md", "README.md", "package.json")
 FORBIDDEN_ROOTS = (".git", ".github", ".idea", ".agents", ".codex")
 # Scripts a version's files (a base's logic prefab) point to by GUID: the only .meta files in the archive, each with the
@@ -19,7 +19,6 @@ PUBLISHED_METAS = {
 REQUIRED_ASMDEF_FILES = (
     "Runtime/mcb.asmdef",
     "Editor/mcb.Editor.asmdef",
-    "Tests/Editor/mcb.Editor.Tests.asmdef",
 )
 REQUIRED_USS_FILES = (
     "Editor/Styles/mcb-account.uss",
@@ -203,24 +202,8 @@ def validate_asmdefs(archive, names, failures):
             if reference not in asmdef_names and reference not in ALLOWED_EXTERNAL_ASMDEF_REFERENCES:
                 failures.append(f"{path}: reference '{reference}' is neither packaged nor allowlisted")
 
-    test_asmdefs = [path for path, _ in parsed_asmdefs if path.startswith("Tests/Editor/")]
-    if not test_asmdefs:
-        failures.append("Tests/Editor/: no editor test asmdef found")
-
-    if not any(name.startswith("Tests/Editor/") and name.endswith(".cs") for name in names):
-        failures.append("Tests/Editor/: no editor test source files found")
-
-    for path, asmdef in parsed_asmdefs:
-        if not path.startswith("Tests/Editor/"):
-            continue
-
-        optional_references = asmdef.get("optionalUnityReferences", [])
-        if "TestAssemblies" not in optional_references:
-            failures.append(f"{path}: editor test asmdef must reference optional Unity TestAssemblies")
-
-        include_platforms = asmdef.get("includePlatforms", [])
-        if "Editor" not in include_platforms:
-            failures.append(f"{path}: editor test asmdef must include the Editor platform")
+        if "TestAssemblies" in asmdef.get("optionalUnityReferences", []):
+            failures.append(f"{path}: test assemblies must not ship in the package")
 
 
 def validate_uss_assets(archive, names, failures):

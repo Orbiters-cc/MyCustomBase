@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 import argparse
+import json
 from pathlib import Path
 
 
-PACKAGE_ROOTS = ("Editor", "Runtime", "Tests", "creator assets", "debug")
+PACKAGE_ROOTS = ("Editor", "Runtime", "creator assets", "debug")
 ROOT_FILES = ("LICENSE.md", "README.md", "package.json")
 # Scripts a version's files (a base's logic prefab) point to by GUID. Their .meta ships, so the GUID is the same in
 # every project; every other file gets a GUID of the project's own. Keep in step with validate-package-archive.py.
@@ -12,6 +13,21 @@ PUBLISHED_METAS = ("Runtime/NativeRendererMaterialLibrary.cs.meta",)
 
 def to_posix(path):
     return path.as_posix()
+
+
+def validate_source_tests(root):
+    # CI runs this step from the checkout. The editor suite belongs there, outside the VPM archive.
+    tests = root / "Tests/Editor"
+    definition = tests / "mcb.Editor.Tests.asmdef"
+    if not definition.is_file() or not any(tests.rglob("*.cs")):
+        raise SystemExit("Tests/Editor: missing mcb.Editor.Tests assembly definition or test sources")
+    assembly = json.loads(definition.read_text(encoding="utf-8"))
+    if assembly.get("name") != "mcb.Editor.Tests":
+        raise SystemExit(f"{definition}: expected assembly mcb.Editor.Tests")
+    if "TestAssemblies" not in assembly.get("optionalUnityReferences", []):
+        raise SystemExit(f"{definition}: must reference optional Unity TestAssemblies")
+    if "Editor" not in assembly.get("includePlatforms", []):
+        raise SystemExit(f"{definition}: must include the Editor platform")
 
 
 def collect_package_files(root):
@@ -49,6 +65,7 @@ def main():
     if not output.is_absolute():
         output = root / output
 
+    validate_source_tests(root)
     files = collect_package_files(root)
     if not files:
         raise SystemExit("Package allowlist produced no files.")
