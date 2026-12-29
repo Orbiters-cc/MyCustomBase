@@ -263,6 +263,7 @@ public static class MCBPackageVersionService
 
     private static string TokenKey(string authToken) => string.IsNullOrEmpty(authToken) ? string.Empty : MCBHashing.HashString(authToken);
 
+    [Serializable]
     private sealed class SessionStatus
     {
         public PackageVersionStatus status;
@@ -273,23 +274,31 @@ public static class MCBPackageVersionService
     {
         try
         {
-            var saved = JsonConvert.DeserializeObject<SessionStatus>(SessionState.GetString(StatusSessionKey, string.Empty));
+            string json = SessionState.GetString(StatusSessionKey, string.Empty);
+            if (string.IsNullOrEmpty(json)) return null;
+            var saved = JsonUtility.FromJson<SessionStatus>(json);
             if (saved?.status == null || !saved.status.hasChecked || saved.status.currentVersion != CurrentPackageVersion) return null;
             lastRequestedTokenKey = saved.tokenKey ?? string.Empty;
             return saved.status;
         }
-        catch (JsonException)
+        catch (Exception)
         {
+            // A malformed session value must not prevent the version service from subscribing.
             return null;
         }
     }
 
     private static void SaveSessionStatus(PackageVersionStatus status, string tokenKey) =>
-        SessionState.SetString(StatusSessionKey, JsonConvert.SerializeObject(new SessionStatus { status = status, tokenKey = tokenKey }));
+        SessionState.SetString(StatusSessionKey, JsonUtility.ToJson(new SessionStatus { status = status, tokenKey = tokenKey }));
 
     private static string ReadCurrentPackageVersion()
     {
-        string packageJsonPath = GetPackageJsonPath();
+        PackageInfo package = null;
+        try { package = PackageInfo.FindForAssembly(typeof(MyCustomBase).Assembly); }
+        catch (Exception) { } // Also installed directly under Assets.
+        if (!string.IsNullOrEmpty(package?.version)) return package.version;
+
+        string packageJsonPath = GetPackageJsonPath(package);
         if (string.IsNullOrEmpty(packageJsonPath) || !File.Exists(packageJsonPath))
         {
             return "0.0.0";
@@ -307,19 +316,10 @@ public static class MCBPackageVersionService
         }
     }
 
-    private static string GetPackageJsonPath()
+    private static string GetPackageJsonPath(PackageInfo package)
     {
-        try
-        {
-            var packageInfo = PackageInfo.FindForAssembly(typeof(MyCustomBase).Assembly);
-            if (packageInfo != null && !string.IsNullOrEmpty(packageInfo.resolvedPath))
-            {
-                return Path.Combine(packageInfo.resolvedPath, "package.json");
-            }
-        }
-        catch
-        {
-        }
+        if (!string.IsNullOrEmpty(package?.resolvedPath))
+            return Path.Combine(package.resolvedPath, "package.json");
 
         string projectRoot = Path.GetDirectoryName(Application.dataPath);
         if (string.IsNullOrEmpty(projectRoot))
@@ -463,6 +463,7 @@ public static class MCBPackageVersionService
     }
 }
 
+[Serializable]
 public sealed class PackageVersionStatus
 {
     public bool hasChecked;
