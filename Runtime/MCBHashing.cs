@@ -15,14 +15,7 @@ public static class MCBHashing
     /// <summary>Read size of <see cref="HashStream"/>: large enough that a native hash call per block costs nothing.</summary>
     public const int StreamBufferBytes = 1024 * 1024;
 
-    public static HashAlgorithm CreateSha256()
-    {
-#if UNITY_EDITOR_WIN
-        return new MCBWindowsSha256();
-#else
-        return SHA256.Create();
-#endif
-    }
+    public static HashAlgorithm CreateSha256() => Orbiters.Toolkit.Hashing.CreateSha256();
 
     /// <summary>SHA-256 hex of a whole file. Throws when it cannot be read.</summary>
     /// <param name="progress">Called with the share hashed so far (0..1), from the hashing thread.</param>
