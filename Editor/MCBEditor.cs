@@ -262,10 +262,10 @@ public class MCBEditor : UnityEditor.Editor
         commentsHost.AddToClassList("mcb-comments-host");
         uiToolkitRoot.Add(commentsHost);
 
-        // Says once, at the bottom of the page, that MCB's diagnostics are sent (the Toolkit's DiagnosticsNotice, which
-        // hides itself once answered); the host only follows the dependency blocker.
+        // Asks once, at the bottom of the page, about MCB's diagnostics and its speed measurements (the Toolkit's
+        // DiagnosticsNotice, which hides itself once answered): neither starts before. The host only follows the dependency blocker.
         diagnosticsHost = new VisualElement();
-        var diagnosticsNotice = new Orbiters.Toolkit.Editor.DiagnosticsNotice(EditorIssueReporter.Reporter, "under Advanced Options");
+        var diagnosticsNotice = new Orbiters.Toolkit.Editor.DiagnosticsNotice(EditorIssueReporter.Reporter, "under Advanced Options", MCBPerformance.NoticeText);
         diagnosticsNotice.AddToClassList("mcb-diagnostics-host");
         diagnosticsHost.Add(diagnosticsNotice);
         uiToolkitRoot.Add(diagnosticsHost);

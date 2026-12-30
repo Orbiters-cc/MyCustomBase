@@ -8,8 +8,8 @@ using UnityEditor;
 /// only join the reporter's trail (<see cref="MCBLogger.IssueNoted"/>, without a stack trace). MCB's code has no
 /// namespace of its own, so its logger feeds the reporter instead of the Console being read.
 /// Sent until the person turns it off (Enzo, 2026-11-14: opt-in since 1.7.5 brought no report at all, and a buyer's
-/// failed install could only be found through Discord). Nothing leaves before MCB's inspector has shown the Toolkit's
-/// notice once on this computer (OrbitersIssueReporter.NoticeShown, DiagnosticsNotice), unless the person already chose.
+/// failed install could only be found through Discord). Nothing leaves before the person answered the Toolkit's
+/// notice in MCB's inspector (DiagnosticsNotice) or used the switch (OrbitersIssueReporter.HasChoice).
 /// </summary>
 [InitializeOnLoad]
 public static class EditorIssueReporter
@@ -31,7 +31,7 @@ public static class EditorIssueReporter
             MCBLogger.IssueNoted += reporter.Note;
         },
         Endpoint = () => MCBUtils.getApiUrl(scope: "bugs"),
-        // Not while MCB knows the server is unreachable (the reporter itself waits until the person was told).
+        // Not while MCB knows the server is unreachable (the reporter itself waits for the person's answer).
         CanSend = () => !MCBConnectivityMonitor.HasCompleted || MCBConnectivityMonitor.CanReachServer
     };
 

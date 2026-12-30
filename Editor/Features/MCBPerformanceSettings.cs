@@ -29,7 +29,12 @@ public static class MCBPerformanceSettings
                 retry.AddToClassList("mcb-button");
                 retry.style.marginTop = 8; root.Add(retry);
                 root.schedule.Execute(() => {
-                    status.text = MCBPerformance.Enabled ? MCBPerformance.Status : "Automatic measurements are off";
+                    // Until used, both switches follow the answer to MCB's card about error reports.
+                    automatic.SetValueWithoutNotify(MCBPerformance.Enabled);
+                    sharing.SetValueWithoutNotify(MCBPerformance.ShareMeasurements);
+                    status.text = MCBPerformance.Enabled ? MCBPerformance.Status
+                        : EditorIssueReporter.HasChoice ? "Automatic measurements are off"
+                        : "Automatic measurements start once you press Got it on MCB's card about error reports, or turn them on here";
                     retry.SetEnabled(MCBPerformance.Enabled);
                 }).Every(1000);
             }

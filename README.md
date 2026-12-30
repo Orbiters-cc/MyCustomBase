@@ -1,5 +1,14 @@
 # My Custom Base (MCB) by Enzo
 
+## 1.15.15 — 2026-12-30
+
+- **MCB measures and reports nothing before you answer its card.** The test of your download speed (25 MB, up to 125 MB on a fast line)
+  and the sharing of its timings started by themselves; both now wait for "Got it", and the card says so. "Turn off" turns them off
+  too. Their own switches are in Preferences > MCB > Downloads.
+- Unity reloads scripts faster with MCB installed, and large model files are checked faster.
+- MCB's own tests no longer install with it.
+- Needs Orbiters Toolkit 0.5.43.
+
 ## 1.15.14 — 2026-12-28
 
 - **Ears, hair, cheeks and whiskers keep following the face tracking on Rexouium 1.7.** Rexouium 1.7 hangs them on "HeadGRP", which
@@ -679,6 +688,12 @@
 ## UI Toolkit migration
 
 MCB editor UI is transitioning to Unity UI Toolkit with the shared styled surfaces used by the gallery and account modules. New UI elements and changes to existing UI should be built with UI Toolkit and the package USS style sheets instead of adding new IMGUI blocks.
+
+## What MCB keeps on your Orbiters account
+
+When you use a custom base while signed in, Orbiters keeps a list of the avatar projects it is on, so your setup can be found again in
+another copy of the project: random ids for the project, the computer's Unity and the avatar, the MCB and Unity versions, the paths of the
+avatar's models inside the project and the names of the packages they came from. No model, picture or folder outside the project is sent.
 
 ## About and third-party notices
 

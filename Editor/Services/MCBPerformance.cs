@@ -25,8 +25,15 @@ public static partial class MCBPerformance
     // every tick only found MCB busy).
     static IDisposable ticking;
     public static string Status { get; private set; } = "Waiting for MCB";
-    public static bool Enabled { get => EditorPrefs.GetBool(PreferencePrefix + "Enabled", true); set { EditorPrefs.SetBool(PreferencePrefix + "Enabled", value); if (!value) PauseForeground(); } }
-    public static bool ShareMeasurements { get => EditorPrefs.GetBool(PreferencePrefix + "Share", true); set { EditorPrefs.SetBool(PreferencePrefix + "Share", value); if (!value) while (reports.TryDequeue(out _)) { } } }
+    /// <summary>What MCB's card about error reports says about the measurements.</summary>
+    internal const string NoticeText = "It also measures how fast this computer unpacks and downloads, to choose the fastest version download " +
+        "(a 25 MB test, up to 125 MB on a fast line, at most once a day), and shares the timings.";
+    // The card's answer also decides about the measurements (nothing is measured or shared before it); their own switches,
+    // once used, decide alone.
+    internal static bool Agreed(bool answered, bool sharing) => answered && sharing;
+    static bool AgreedOnCard => Agreed(EditorIssueReporter.HasChoice, EditorIssueReporter.ShareIssueLogs);
+    public static bool Enabled { get => EditorPrefs.GetBool(PreferencePrefix + "Enabled", AgreedOnCard); set { EditorPrefs.SetBool(PreferencePrefix + "Enabled", value); if (!value) PauseForeground(); } }
+    public static bool ShareMeasurements { get => EditorPrefs.GetBool(PreferencePrefix + "Share", AgreedOnCard); set { EditorPrefs.SetBool(PreferencePrefix + "Share", value); if (!value) while (reports.TryDequeue(out _)) { } } }
 
     static MCBPerformance()
     {
@@ -118,7 +125,9 @@ public static partial class MCBPerformance
         }
         if (calibration == null && (reportTask == null || reportTask.IsCompleted) && ShareMeasurements && reports.TryDequeue(out object report))
             reportTask = SendReportAsync(report);
-        while (reports.Count > 20) reports.TryDequeue(out _);
+        // Turned off with the card's switch: what waited is dropped.
+        int kept = ShareMeasurements ? 20 : 0;
+        while (reports.Count > kept) reports.TryDequeue(out _);
     }
 
     static void SaveProfile()

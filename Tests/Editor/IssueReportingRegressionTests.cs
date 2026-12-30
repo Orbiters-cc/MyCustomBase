@@ -29,32 +29,39 @@ public sealed class IssueReportingRegressionTests
     }
 
     // Sent until the person turns it off; the notice (the Toolkit's, which gates sending, tested there) stays until it is
-    // answered, and its "shown" mark is kept where MCB always kept it.
+    // answered, and MCB's measurements wait for the same answer.
     [Test] public void DiagnosticsAreSentByDefaultAndTheNoticeStaysUntilAnswered()
     {
         var reporter = EditorIssueReporter.Reporter;
-        const string share = "MCB_ShareIssueLogs", shown = "MCB_DiagnosticsNoticeShown";
+        const string share = "MCB_ShareIssueLogs", measure = "MCB.Performance.Enabled", timings = "MCB.Performance.Share";
         bool hadShare = UnityEditor.EditorPrefs.HasKey(share), wasShare = UnityEditor.EditorPrefs.GetBool(share, false);
-        bool hadShown = UnityEditor.EditorPrefs.HasKey(shown), wasShown = UnityEditor.EditorPrefs.GetBool(shown, false);
+        bool hadMeasure = UnityEditor.EditorPrefs.HasKey(measure), wasMeasure = UnityEditor.EditorPrefs.GetBool(measure, false);
+        bool hadTimings = UnityEditor.EditorPrefs.HasKey(timings), wasTimings = UnityEditor.EditorPrefs.GetBool(timings, false);
         try
         {
-            UnityEditor.EditorPrefs.DeleteKey(share); UnityEditor.EditorPrefs.DeleteKey(shown);
+            UnityEditor.EditorPrefs.DeleteKey(share); UnityEditor.EditorPrefs.DeleteKey(measure); UnityEditor.EditorPrefs.DeleteKey(timings);
             Assert.True(EditorIssueReporter.ShareIssueLogs, "On until turned off.");
             Assert.False(EditorIssueReporter.HasChoice);
             Assert.True(reporter.NoticeNeeded);
-            Assert.False(reporter.NoticeShown);
-            reporter.NoticeShown = true;
-            Assert.True(UnityEditor.EditorPrefs.GetBool(shown, false));
-            Assert.True(reporter.NoticeNeeded, "The notice stays until it is answered.");
+            Assert.False(MCBPerformance.Enabled, "No speed test before the answer.");
+            Assert.False(MCBPerformance.ShareMeasurements, "No timing shared before the answer.");
+            EditorIssueReporter.ShareIssueLogs = true;
+            Assert.True(MCBPerformance.Enabled, "Got it covers what the card says.");
+            Assert.True(MCBPerformance.ShareMeasurements);
             EditorIssueReporter.ShareIssueLogs = false;
             Assert.True(EditorIssueReporter.HasChoice);
             Assert.False(EditorIssueReporter.ShareIssueLogs, "The person's choice is kept.");
             Assert.False(reporter.NoticeNeeded);
+            Assert.False(MCBPerformance.Enabled, "Turn off covers what the card says.");
+            Assert.False(MCBPerformance.ShareMeasurements);
+            UnityEditor.EditorPrefs.SetBool(measure, true);
+            Assert.True(MCBPerformance.Enabled, "Their own switch decides alone once used.");
         }
         finally
         {
             if (hadShare) UnityEditor.EditorPrefs.SetBool(share, wasShare); else UnityEditor.EditorPrefs.DeleteKey(share);
-            if (hadShown) UnityEditor.EditorPrefs.SetBool(shown, wasShown); else UnityEditor.EditorPrefs.DeleteKey(shown);
+            if (hadMeasure) UnityEditor.EditorPrefs.SetBool(measure, wasMeasure); else UnityEditor.EditorPrefs.DeleteKey(measure);
+            if (hadTimings) UnityEditor.EditorPrefs.SetBool(timings, wasTimings); else UnityEditor.EditorPrefs.DeleteKey(timings);
             EditorIssueReporter.RefreshListener();
         }
     }
